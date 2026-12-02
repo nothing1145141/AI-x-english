@@ -2470,6 +2470,11 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--primary); }
 .drill-wrap .learn-card { padding: 26px 22px 22px; }
 .drill-wrap .learn-word { font-size: clamp(28px, 6vw, 40px); margin: 20px 0 8px; }
 .drill-wrap .learn-meaning { margin: 22px 8px 6px; }
+.drill-wrap .learn-example {
+  margin: 14px auto 0; max-width: 92%;
+  font-family: var(--font-serif); font-style: italic; font-size: 13px; line-height: 1.7;
+  color: var(--muted);
+}
 .drill-wrap .learn-options { gap: 8px; }
 .drill-summary { text-align: center; padding: 6px 0 4px; }
 .drill-score {

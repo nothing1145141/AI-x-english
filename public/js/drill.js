@@ -97,3 +97,73 @@ export function applyAnswer(word, ok, src = 'list') {
   if (word.ref) updateWord(word.ref.id, { srs: applyReview(word.ref, ok) });
   logActivity(dateKey(), { questions: 1, correct: ok ? 1 : 0 });
 }
+
+/* ---------- 先学后背 + 轮换出题（百词斩式） ---------- */
+
+/** 组一道题：随机「看词选义 / 看义选词」，干扰项从 pool 里取 */
+export function makeQuestion(word, pool, mode) {
+  const others = shuffle(pool.filter((o) => o.term.toLowerCase() !== word.term.toLowerCase() && o.meaning && o.meaning !== word.meaning)).slice(0, 3);
+  const useMode = mode || (Math.random() < 0.5 ? 'w2m' : 'm2w');
+  const options = useMode === 'w2m'
+    ? shuffle([word.meaning, ...others.map((o) => o.meaning)])
+    : shuffle([word.term, ...others.map((o) => o.term)]);
+  return { word, mode: useMode, options, answer: useMode === 'w2m' ? word.meaning : word.term };
+}
+
+/**
+ * 新建一轮：先逐个认识（learn），再进入轮换背诵（quiz），最后 done。
+ * @param {Array} words 本轮要掌握的词
+ * @param {Array} [pool] 干扰项来源，默认就是 words
+ */
+export function newSession(words, pool) {
+  return {
+    words,
+    pool: pool && pool.length ? pool : words,
+    phase: 'learn',
+    learnIdx: 0,
+    queue: [],
+    mastered: [],
+    wrong: [],
+    tries: 0,
+    right: 0,
+    answered: null
+  };
+}
+
+export function beginQuiz(s) {
+  s.phase = 'quiz';
+  s.queue = shuffle(s.words).map((w) => makeQuestion(w, s.pool));
+  s.mastered = [];
+  s.wrong = [];
+  s.tries = 0;
+  s.right = 0;
+  s.answered = null;
+}
+
+/** 记一次选择，返回是否正确 */
+export function pickOption(s, choice) {
+  const q = s.queue[0];
+  if (!q || s.answered) return false;
+  const ok = choice === q.answer;
+  s.answered = { ok, choice };
+  s.tries++;
+  const key = q.word.term.toLowerCase();
+  if (ok) {
+    s.right++;
+    if (!s.mastered.some((t) => t.toLowerCase() === key)) s.mastered.push(q.word.term);
+  } else if (!s.wrong.some((w) => w.term.toLowerCase() === key)) {
+    s.wrong.push(q.word);
+  }
+  return ok;
+}
+
+/** 下一张：答错的词换一种问法，隔 3 张再出现，直到答对才移出轮换 */
+export function nextCard(s) {
+  const q = s.queue.shift();
+  if (!q) return;
+  if (!(s.answered && s.answered.ok)) {
+    s.queue.splice(Math.min(3, s.queue.length), 0, makeQuestion(q.word, s.pool, q.mode === 'w2m' ? 'm2w' : 'w2m'));
+  }
+  s.answered = null;
+  if (!s.queue.length) s.phase = 'done';
+}

@@ -1,28 +1,21 @@
-// 百词斩式卡片背单词（纯文字，无语音/图片）
-// 看词选义 / 看义选词交替，即时反馈，错词优先，进度落盘。
-
+// 百词斩式背单词：先逐个认识，再进入轮换背诵，错词隔几张换问法重来
 import { builtinLookup } from '../gaokao.js';
 import { getWords } from '../store.js';
 import { icon, esc, toast } from '../ui.js';
 import { refresh, getRoute } from '../router.js';
 import { vocabList } from '../article-vocab.js';
-import { learnState, dayStat, shuffle, buildQueue, applyAnswer } from '../drill.js';
+import { learnState, dayStat, shuffle, learnedScore, newSession, beginQuiz, pickOption, nextCard, applyAnswer } from '../drill.js';
 
 let phase = 'home';        // home | study | done
-let queue = [];
-let idx = 0;
-let right = 0;
-let wrongList = [];
-let answered = null;       // { ok, choice }
-// 两个范围：阅读错词（阅读 / 练习里答错与到期的词）| 词表的词（1000 核心 + 超纲）
+let session = null;        // 先学后背的一轮记录（drill.js newSession）
 let scope = 'list';
 let scopeFromRoute = '';
 let startTime = 0;
 
 export const title = '背单词';
-export const subtitle = '卡片速记 · 看词选义 / 看义选词';
+export const subtitle = '先认识，再轮换背诵';
 
-/* ---------- 选词与出题 ---------- */
+/* ---------- 选词 ---------- */
 
 /** 词表的词：范围 = 《高中核心词汇1000+高考超纲词》 */
 function listWords() {
@@ -73,39 +66,36 @@ function pool() {
   return scope === 'wrong' ? wrongWords() : listWords();
 }
 
-function makeQueue() {
-  const all = pool();
-  if (!all.length) return [];
-  // 错词可能只有两三个：选项不足时用词表补齐，避免出现 2 选 1
-  const optionPool = all.length >= 5 ? all
-    : [...all, ...listWords().filter((w) => !all.some((x) => x.term.toLowerCase() === w.term.toLowerCase()))];
-  const goal = Math.min(learnState().goal || 20, all.length);
-  return buildQueue(all, goal).map((q) => {
-    if (q.options.length >= 4) return q;
-    const others = shuffle(optionPool.filter((o) => o.term.toLowerCase() !== q.word.term.toLowerCase() && o.meaning && o.meaning !== q.word.meaning)).slice(0, 3);
-    const options = q.mode === 'w2m'
-      ? shuffle([q.word.meaning, ...others.map((o) => o.meaning)])
-      : shuffle([q.word.term, ...others.map((o) => o.term)]);
-    return { ...q, options, answer: q.mode === 'w2m' ? q.word.meaning : q.word.term };
+/** 本轮要背的词：错词优先，其次没练过的，最后已掌握的 */
+function pickWords(all, goal) {
+  const groups = { 0: [], 1: [], 2: [] };
+  all.forEach((w) => {
+    const s = learnedScore(w.term);
+    groups[s < 0 ? 0 : s === 0 ? 1 : 2].push(w);
   });
+  return [...groups[0], ...shuffle(groups[1]), ...shuffle(groups[2])].slice(0, goal);
 }
 
 function start() {
-  queue = makeQueue();
-  if (!queue.length) {
+  const all = pool();
+  if (!all.length) {
     toast(scope === 'wrong' ? '还没有阅读错词，先读一篇、做几道题吧' : '词表没有可学习的词条', 'info');
     return;
   }
-  idx = 0; right = 0; wrongList = []; answered = null;
+  const goal = Math.min(learnState().goal || 20, all.length);
+  // 错词只有两三个时，用词表补齐干扰项，避免出现 2 选 1
+  const optionPool = all.length >= 5 ? all
+    : [...all, ...listWords().filter((w) => !all.some((x) => x.term.toLowerCase() === w.term.toLowerCase()))];
+  session = newSession(pickWords(all, goal), optionPool);
   startTime = Date.now();
   phase = 'study';
   refresh();
 }
 
 /* ---------- 渲染 ---------- */
+
 export function render() {
   const params = (getRoute() || {}).params || {};
-  // 路由里带 scope 时切到对应范围；key 里带上 t，保证从首页反复深链都能重新生效
   const key = `${params.scope || ''}|${params.t || ''}`;
   if (params.scope && key !== scopeFromRoute) {
     if (params.scope === 'wrong' || params.scope === 'list') scope = params.scope;
@@ -114,7 +104,7 @@ export function render() {
   } else if (!params.scope) {
     scopeFromRoute = '';
   }
-  if (phase === 'study') return renderStudy();
+  if (phase === 'study') return session.phase === 'learn' ? renderLearn() : renderQuiz();
   if (phase === 'done') return renderDone();
   return renderHome();
 }
@@ -142,7 +132,7 @@ function renderHome() {
       <div>
         <div class="learn-eyebrow">今日计划</div>
         <h2>每天 ${st.goal || 20} 词，积少成多</h2>
-        <p>卡片速记，看词选义与看义选词交替。点完即出结果，答错的词会优先再出现；阅读器里的「背诵本文词」用的是同一份记录。</p>
+        <p>先把本轮单词逐个认识一遍，再进入轮换背诵。答错的词会隔几张换一种问法再出现，答对才移出；阅读器里的「背诵本文词」用的是同一套流程和记录。</p>
         ${renderScopePicker(wrongWords().length, vocabList().length)}
         <div class="learn-hero-actions">
           <button class="btn btn-primary" data-act="start" ${total ? '' : 'disabled'}>${icon('play', 15)} 开始今日学习</button>
@@ -162,11 +152,11 @@ function renderHome() {
     </div>
 
     <section class="card mt16">
-      <div class="card-head"><div><h2>怎么玩</h2><div class="sub">纯文字卡片，两步一个循环</div></div></div>
+      <div class="card-head"><div><h2>怎么玩</h2><div class="sub">先学后背，三步一个循环</div></div></div>
       <div class="learn-steps">
-        <div class="learn-step"><span>01</span><div><b>看词选义</b><small>看到单词，从四个中文释义里挑出正确的</small></div></div>
-        <div class="learn-step"><span>02</span><div><b>看义选词</b><small>看到释义，反向选出对应单词</small></div></div>
-        <div class="learn-step"><span>03</span><div><b>即时反馈</b><small>答错立刻显示正确释义与例句，并安排重练</small></div></div>
+        <div class="learn-step"><span>01</span><div><b>先认识</b><small>逐个过词形、音标和释义，不判对错</small></div></div>
+        <div class="learn-step"><span>02</span><div><b>轮换背诵</b><small>看词选义 / 看义选词随机出现，答对才移出</small></div></div>
+        <div class="learn-step"><span>03</span><div><b>错词回头</b><small>答错的词隔 3 张换一种问法再出现，直到答对</small></div></div>
       </div>
     </section>`;
 }
@@ -179,10 +169,37 @@ function scopeLabel() {
   return scope === 'wrong' ? '阅读错词' : '词表的词';
 }
 
-function renderStudy() {
-  const q = queue[idx];
+function renderLearn() {
+  const w = session.words[session.learnIdx];
+  const pct = Math.round((session.learnIdx / session.words.length) * 100);
+  const isLast = session.learnIdx + 1 >= session.words.length;
+  return `
+    <div class="learn-study">
+      <div class="learn-top">
+        <button class="btn btn-sm" data-act="quit">${icon('x', 13)} 退出</button>
+        <div class="learn-progress"><div class="learn-progress-bar" style="width:${pct}%"></div></div>
+        <span class="tiny muted">学习 ${session.learnIdx + 1} / ${session.words.length}</span>
+      </div>
+      <div class="learn-card">
+        <div class="learn-mode">先认识一下</div>
+        <div class="learn-word">${esc(w.term)}<button class="tts-btn" type="button" data-speak="${esc(w.term)}" title="听发音" aria-label="听 ${esc(w.term)} 的发音">${icon('volume', 18)}</button></div>
+        <div class="learn-phonetic">${esc(w.phonetic || builtinLookup(w.term)?.phonetic || '')} ${esc(w.pos || '')}</div>
+        <div class="learn-meaning">${esc(w.meaning)}</div>
+        ${w.example ? `<div class="learn-example">${esc(w.example)}</div>` : ''}
+        <div class="row mt16" style="justify-content:center">
+          <button class="btn btn-primary" data-act="learnNext" type="button">${isLast ? '开始背诵' : '认识了，下一个'} ${icon('arrowRight', 13)}</button>
+          <button class="btn btn-sm btn-ghost" data-act="learnNext" type="button">不认识，也先过</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderQuiz() {
+  const q = session.queue[0];
   if (!q) return renderDone();
-  const pct = Math.round(idx / queue.length * 100);
+  const total = session.words.length;
+  const pct = Math.round((session.mastered.length / total) * 100);
+
   const prompt = q.mode === 'w2m'
     ? `<div class="learn-word">${esc(q.word.term)}<button class="tts-btn" type="button" data-speak="${esc(q.word.term)}" title="听发音" aria-label="听 ${esc(q.word.term)} 的发音">${icon('volume', 18)}</button></div>
        <div class="learn-phonetic">${esc(q.word.phonetic || builtinLookup(q.word.term)?.phonetic || '')} ${esc(q.word.pos || '')}</div>
@@ -192,21 +209,22 @@ function renderStudy() {
 
   const options = q.options.map((o, i) => {
     let cls = '';
-    if (answered) {
+    if (session.answered) {
       if (o === q.answer) cls = 'right';
-      else if (o === answered.choice) cls = 'wrong';
+      else if (o === session.answered.choice) cls = 'wrong';
       else cls = 'dim';
     }
-    return `<button class="learn-option ${cls}" data-act="choice" data-i="${i}" ${answered ? 'disabled' : ''}>
+    return `<button class="learn-option ${cls}" data-act="choice" data-i="${i}" ${session.answered ? 'disabled' : ''}>
       <span class="learn-opt-key">${'ABCD'[i]}</span><span>${esc(o)}</span></button>`;
   }).join('');
 
-  const feedback = answered ? `
-    <div class="learn-feedback ${answered.ok ? 'ok' : 'no'}">
-      <b>${answered.ok ? '回答正确' : '再记一下'}</b>
+  const feedback = session.answered ? `
+    <div class="learn-feedback ${session.answered.ok ? 'ok' : 'no'}">
+      <b>${session.answered.ok ? '回答正确' : '再记一下'}</b>
       <div><b>${esc(q.word.term)}</b><button class="tts-btn" type="button" data-speak="${esc(q.word.term)}" title="听发音" aria-label="听 ${esc(q.word.term)} 的发音">${icon('volume', 13)}</button> ${esc(q.word.phonetic || '')} ${esc(q.word.pos || '')} —— ${esc(q.word.meaning)}</div>
       ${q.word.example ? `<div class="learn-example">${esc(q.word.example)}</div>` : ''}
-      <button class="btn btn-primary btn-sm mt12" data-act="next">${idx + 1 >= queue.length ? '查看结果' : '下一个'} ${icon('arrowRight', 13)}</button>
+      ${session.answered.ok ? '' : '<div class="tiny muted mt8">这个词稍后会换一种问法再出现</div>'}
+      <button class="btn btn-primary btn-sm mt12" data-act="next">下一个 ${icon('arrowRight', 13)}</button>
     </div>` : '';
 
   return `
@@ -214,7 +232,7 @@ function renderStudy() {
       <div class="learn-top">
         <button class="btn btn-sm" data-act="quit">${icon('x', 13)} 退出</button>
         <div class="learn-progress"><div class="learn-progress-bar" style="width:${pct}%"></div></div>
-        <span class="tiny muted">${idx + 1} / ${queue.length}</span>
+        <span class="tiny muted">已掌握 ${session.mastered.length} / ${total}</span>
       </div>
       <div class="learn-card">
         <div class="learn-mode">${q.mode === 'w2m' ? '看词选义' : '看义选词'}</div>
@@ -226,21 +244,24 @@ function renderStudy() {
 }
 
 function renderDone() {
-  const total = queue.length;
-  const acc = total ? Math.round(right / total * 100) : 0;
+  const total = session ? session.words.length : 0;
+  const tries = session ? session.tries : 0;
+  const right = session ? session.right : 0;
+  const wrongList = session ? session.wrong : [];
+  const acc = tries ? Math.round(right / tries * 100) : 0;
   const ms = Date.now() - startTime;
   return `
     <div class="card learn-done">
       <div class="learn-done-badge">${acc >= 80 ? '很棒' : acc >= 60 ? '继续保持' : '再来一轮'}</div>
-      <div class="learn-done-score">${acc}<span>%</span></div>
-      <div class="sub">本轮 ${total} 词 · 答对 ${right} · 用时 ${Math.max(1, Math.round(ms / 60000))} 分钟</div>
+      <div class="learn-done-score">${total}<span>词</span></div>
+      <div class="sub">作答 ${tries} 次 · 正确率 ${acc}% · 用时 ${Math.max(1, Math.round(ms / 60000))} 分钟</div>
       <div class="row mt16" style="justify-content:center">
         <button class="btn btn-primary" data-act="start">${icon('refresh', 14)} 再来一轮</button>
         <button class="btn" data-act="home">返回计划</button>
       </div>
     </div>
     ${wrongList.length ? `<section class="card mt16">
-      <div class="card-head"><div><h2>需要复习</h2><div class="sub">这些词答错过，已安排优先重练</div></div></div>
+      <div class="card-head"><div><h2>需要复习</h2><div class="sub">这些词本轮答错过，已记录到阅读错词</div></div></div>
       <div class="grid grid-2">${wrongList.map((w) => `<div class="learn-wrong">
         <b>${esc(w.term)}</b><button class="tts-btn" type="button" data-speak="${esc(w.term)}" title="听发音" aria-label="听 ${esc(w.term)} 的发音">${icon('volume', 12)}</button><span class="tiny muted">${esc(w.phonetic || '')}</span>
         <div class="small">${esc(w.meaning)}</div></div>`).join('')}</div>
@@ -248,15 +269,6 @@ function renderDone() {
 }
 
 /* ---------- 交互 ---------- */
-function answer(i, q) {
-  if (answered) return;
-  const choice = q.options[i];
-  const ok = choice === q.answer;
-  answered = { ok, choice };
-  if (ok) right++; else wrongList.push(q.word);
-  applyAnswer(q.word, ok, scope === 'wrong' ? 'article' : 'list');
-  refresh();
-}
 
 export function mount() {
   const view = document.getElementById('view');
@@ -265,19 +277,29 @@ export function mount() {
     if (!btn) return;
     const a = btn.dataset.act;
     if (a === 'start') return start();
-    if (a === 'home') { phase = 'home'; refresh(); return; }
-    if (a === 'quit') { phase = 'home'; refresh(); return; }
+    if (a === 'home' || a === 'quit') { phase = 'home'; refresh(); return; }
     if (a === 'setScope') {
       const next = btn.dataset.scope;
       if (next === 'wrong' || next === 'list') scope = next;
       phase = 'home';
       refresh(); return;
     }
-    if (a === 'choice' && phase === 'study') return answer(Number(btn.dataset.i), queue[idx]);
-    if (a === 'next' && phase === 'study') {
-      idx++;
-      answered = null;
-      if (idx >= queue.length) phase = 'done';
+    if (phase !== 'study' || !session) return;
+    if (a === 'learnNext' && session.phase === 'learn') {
+      session.learnIdx++;
+      if (session.learnIdx >= session.words.length) beginQuiz(session);
+      refresh(); return;
+    }
+    if (a === 'choice' && session.phase === 'quiz') {
+      if (session.answered) return;
+      const q = session.queue[0];
+      const ok = pickOption(session, q.options[Number(btn.dataset.i)]);
+      applyAnswer(q.word, ok, scope === 'wrong' ? 'article' : 'list');
+      refresh(); return;
+    }
+    if (a === 'next' && session.phase === 'quiz') {
+      nextCard(session);
+      if (session.phase === 'done') phase = 'done';
       refresh();
     }
   });

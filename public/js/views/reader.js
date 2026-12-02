@@ -12,7 +12,7 @@ import { splitSentences } from '../textsplit.js';
 import { parseEbookFile, renderPdfToImages, EBOOK_ACCEPT, FORMAT_LABELS, countWords as countEbookWords } from '../ebook.js';
 import { scanWords, buildKnownSet, computeCoverage, coverageSummary, fetchDictBatch, unknownSurfaceSet, normalizeTerm } from '../coverage.js';
 import { matchArticleVocab, articleVocabEntries, highlightSentence } from '../article-vocab.js';
-import { buildQueue, applyAnswer } from '../drill.js';
+import { applyAnswer, newSession, beginQuiz, pickOption, nextCard } from '../drill.js';
 import { go, refresh, getRoute } from '../router.js';
 
 let mode = 'list';            // list | read
@@ -569,26 +569,33 @@ function drillPromptHTML(q) {
     <div class="learn-hint">选出对应的英文单词</div>`;
 }
 
-function drillBody(s) {
-  if (s.done) {
-    const total = s.queue.length;
-    const acc = total ? Math.round((s.right / total) * 100) : 0;
-    return `<div class="drill-summary">
-      <div class="learn-mode">本轮完成</div>
-      <div class="drill-score">${acc}<span>%</span></div>
-      <div class="sub">${total} 词 · 答对 ${s.right}</div>
-      ${s.wrong.length
-        ? `<div class="drill-wrong">${s.wrong.map((w) => `<span class="drill-chip"><b>${esc(w.term)}</b>${esc(w.meaning)}</span>`).join('')}</div>`
-        : `<div class="feedback mt12">${icon('check', 13)} 全对，本文词汇已经过了一遍。</div>`}
-      <div class="row mt16" style="justify-content:center">
-        <button class="btn btn-primary btn-sm" data-drill="again" type="button">${icon('refresh', 13)} 再来一轮</button>
-        <button class="btn btn-sm" data-close type="button">完成</button>
+/* 学习阶段：先把每个词的词形、音标、释义过一遍，不判对错 */
+function drillLearnBody(s) {
+  const w = s.words[s.learnIdx];
+  const pct = Math.round((s.learnIdx / s.words.length) * 100);
+  const isLast = s.learnIdx + 1 >= s.words.length;
+  return `<div class="drill-top">
+      <div class="learn-progress"><div class="learn-progress-bar" style="width:${pct}%"></div></div>
+      <span class="tiny muted">学习 ${s.learnIdx + 1} / ${s.words.length}</span>
+    </div>
+    <div class="learn-card">
+      <div class="learn-mode">先认识一下</div>
+      <div class="learn-word">${esc(w.term)}<button class="tts-btn" type="button" data-speak="${esc(w.term)}" title="听发音" aria-label="听 ${esc(w.term)} 的发音">${icon('volume', 18)}</button></div>
+      <div class="learn-phonetic">${esc(w.phonetic || builtinLookup(w.term)?.phonetic || '')}</div>
+      ${w.pos ? `<div class="learn-phonetic">${esc(w.pos)}</div>` : ''}
+      <div class="learn-meaning">${esc(w.meaning)}</div>
+      ${w.example ? `<div class="learn-example">${esc(w.example)}</div>` : ''}
+      <div class="row mt16">
+        <button class="btn btn-primary" data-drill="learnNext" type="button">${isLast ? '开始背诵' : '认识了，下一个'} ${icon('arrowRight', 13)}</button>
+        <button class="btn btn-sm btn-ghost" data-drill="learnNext" type="button">不认识，也先过</button>
       </div>
     </div>`;
-  }
+}
 
-  const q = s.queue[s.idx];
-  const pct = Math.round((s.idx / s.queue.length) * 100);
+function drillQuizBody(s) {
+  const q = s.queue[0];
+  const total = s.words.length;
+  const pct = Math.round((s.mastered.length / total) * 100);
   const options = q.options.map((o, i) => {
     let cls = '';
     if (s.answered) {
@@ -602,18 +609,39 @@ function drillBody(s) {
   const feedback = s.answered ? `<div class="learn-feedback ${s.answered.ok ? 'ok' : 'no'}">
       <b>${s.answered.ok ? '回答正确' : '再记一下'}</b>
       <div><b>${esc(q.word.term)}</b> ${esc(q.word.phonetic || '')} —— ${esc(q.word.meaning)}</div>
-      <button class="btn btn-primary btn-sm mt12" data-drill="next" type="button">${s.idx + 1 >= s.queue.length ? '查看结果' : '下一个'} ${icon('arrowRight', 13)}</button>
+      ${s.answered.ok ? '' : '<div class="tiny muted mt8">这个词稍后会换一种问法再出现</div>'}
+      <button class="btn btn-primary btn-sm mt12" data-drill="next" type="button">下一个 ${icon('arrowRight', 13)}</button>
     </div>` : '';
 
   return `<div class="drill-top">
       <div class="learn-progress"><div class="learn-progress-bar" style="width:${pct}%"></div></div>
-      <span class="tiny muted">${s.idx + 1} / ${s.queue.length}</span>
+      <span class="tiny muted">已掌握 ${s.mastered.length} / ${total}</span>
     </div>
     <div class="learn-card">
       <div class="learn-mode">${q.mode === 'w2m' ? '看词选义' : '看义选词'}</div>
       ${drillPromptHTML(q)}
       <div class="learn-options">${options}</div>
       ${feedback}
+    </div>`;
+}
+
+function drillBody(s) {
+  if (s.phase === 'learn') return drillLearnBody(s);
+  if (s.phase === 'quiz') return drillQuizBody(s);
+
+  const total = s.words.length;
+  const acc = s.tries ? Math.round((s.right / s.tries) * 100) : 0;
+  return `<div class="drill-summary">
+      <div class="learn-mode">本轮完成</div>
+      <div class="drill-score">${total}<span>词</span></div>
+      <div class="sub">作答 ${s.tries} 次 · 正确率 ${acc}%</div>
+      ${s.wrong.length
+        ? `<div class="drill-wrong">${s.wrong.map((w) => `<span class="drill-chip"><b>${esc(w.term)}</b>${esc(w.meaning)}</span>`).join('')}</div>`
+        : `<div class="feedback mt12">${icon('check', 13)} 全对，本文词汇已经过了一遍。</div>`}
+      <div class="row mt16" style="justify-content:center">
+        <button class="btn btn-primary btn-sm" data-drill="again" type="button">${icon('refresh', 13)} 再来一轮</button>
+        <button class="btn btn-sm" data-close type="button">完成</button>
+      </div>
     </div>`;
 }
 
@@ -631,7 +659,7 @@ function openVocabDrill(article) {
   }));
   if (!words.length) { toast('这篇没有命中词表的词', 'info'); return; }
 
-  const session = { queue: buildQueue(words, words.length), idx: 0, right: 0, wrong: [], answered: null, done: false };
+  const session = newSession(words);
   modal({
     title: `背诵本文词 · ${words.length} 词`,
     wide: true,
@@ -647,23 +675,22 @@ function openVocabDrill(article) {
         const btn = e.target.closest('[data-drill]');
         if (!btn) return;
         const act = btn.dataset.drill;
-        if (act === 'pick') {
-          if (session.answered) return;
-          const q = session.queue[session.idx];
-          const choice = q.options[Number(btn.dataset.i)];
-          const ok = choice === q.answer;
-          session.answered = { ok, choice };
-          if (ok) session.right++; else session.wrong.push(q.word);
+        if (act === 'learnNext') {
+          if (session.phase !== 'learn') return;
+          session.learnIdx++;
+          if (session.learnIdx >= session.words.length) beginQuiz(session);
+          paint();
+        } else if (act === 'pick') {
+          if (session.answered || session.phase !== 'quiz') return;
+          const q = session.queue[0];
+          const ok = pickOption(session, q.options[Number(btn.dataset.i)]);
           applyAnswer(q.word, ok, 'article');
           paint();
         } else if (act === 'next') {
-          session.answered = null;
-          session.idx++;
-          if (session.idx >= session.queue.length) session.done = true;
+          nextCard(session);
           paint();
         } else if (act === 'again') {
-          session.queue = buildQueue(words, words.length);
-          session.idx = 0; session.right = 0; session.wrong = []; session.answered = null; session.done = false;
+          Object.assign(session, newSession(words));
           paint();
         }
       });
@@ -809,8 +836,6 @@ function renderExplanationPanel() {
           <div class="row" style="margin-top:10px">
             <button class="btn btn-primary" data-action="coachSend" ${c.busy ? 'disabled' : ''}>${icon('chat', 13)} 交给老师看</button>
             <button class="btn btn-sm btn-ghost" data-action="coachHint" ${c.busy ? 'disabled' : ''}>给点提示</button>
-            <div style="flex:1"></div>
-            <button class="btn btn-sm btn-ghost" data-action="coachReveal" ${c.busy ? 'disabled' : ''}>直接看讲解</button>
           </div>
           <div class="tiny muted mt8">已尝试 ${c.attempts} 次 · 翻得不顺也没关系，先把能确定的部分写出来</div>
         </div>`}`}
@@ -1500,7 +1525,6 @@ export function mount() {
       return;
     }
     if (a === 'coachHint') { await runCoachTurn({ mode: 'hint' }); return; }
-    if (a === 'coachReveal') { await runCoachTurn({ mode: 'reveal' }); return; }
     if (a === 'coachRestart') {
       if (!coach) return;
       coach = Object.assign({}, coach, {
