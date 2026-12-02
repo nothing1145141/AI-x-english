@@ -606,12 +606,15 @@ const server = http.createServer(async (req, res) => {
       const type = hit.text
         ? `${(MIME[ext] || 'text/plain').split(';')[0]}; charset=utf-8`
         : (MIME[ext] || 'application/octet-stream');
+      // 文本资源是「原字节 → 解码 → 重新按 UTF-8 编码」后发出去的，
+      // 长度可能与磁盘上原字节数不同（GB18030 词典很常见），必须按实际发送的缓冲区算
+      const payload = hit.text ? Buffer.from(hit.body, 'utf8') : hit.buf;
       res.writeHead(200, {
         'Content-Type': type,
-        'Content-Length': hit.buf.length,
+        'Content-Length': payload.length,
         'Cache-Control': 'public, max-age=604800'
       });
-      res.end(hit.text ? Buffer.from(hit.body, 'utf8') : hit.buf);
+      res.end(payload);
       return;
     }
 

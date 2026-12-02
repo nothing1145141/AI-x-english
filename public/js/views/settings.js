@@ -361,14 +361,17 @@ export function mount() {
         if (!ok) return;
         await replaceAll(data);
         toast('备份已恢复', 'success');
+        refresh();
       } catch (err) { toast(`恢复失败：${err.message}`, 'error'); }
       return;
     }
     if (a === 'clearAll') {
       const ok = await confirmDialog('清空所有数据', '将删除全部单词、试卷、作答记录与统计数据。建议先导出备份。此操作不可撤销。', '确认清空');
       if (!ok) return;
-      await replaceAll({});
+      // 文案只承诺清掉单词/试卷/作答/统计，设置（API Key、模型、朗读、提醒）要留着
+      await replaceAll({ settings: getSettings() });
       toast('数据已清空', 'success');
+      refresh();
     }
   });
 }

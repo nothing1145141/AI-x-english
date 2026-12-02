@@ -49,7 +49,12 @@ export function buildProfile(state = {}) {
   const untouched = words.length - mastered - learning;
   const avgMastery = words.length ? Math.round(words.reduce((n, w) => n + mastery(w), 0) / words.length) : 0;
 
-  const answers = attempts.flatMap((a) => a.answers || []);
+  // 作答记录本身不带 answeredAt，时间戳在 attempt 上（finishedAt），
+  // 这里补进去，否则「近 30 天正确率」永远统计到 0 题
+  const attemptAt = (a) => String(a.answeredAt || a.finishedAt || a.updatedAt || a.createdAt || '');
+  const answers = attempts.flatMap((a) => (a.answers || []).map((x) => Object.assign({}, x, {
+    answeredAt: x.answeredAt || attemptAt(a)
+  })));
   const totalQ = answers.length;
   const correctQ = answers.filter((x) => x.correct).length;
   const accuracy = totalQ ? Math.round((correctQ / totalQ) * 100) : null;

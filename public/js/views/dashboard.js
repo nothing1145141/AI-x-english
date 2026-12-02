@@ -210,7 +210,7 @@ export function mount() {
     }
     if (a === 'exportAttempts') {
       const rows = [['date', 'type', 'prompt', 'response', 'answer', 'correct', 'score', 'feedback']];
-      getState().attempts.forEach((att) => att.answers.forEach((ans) => rows.push([att.date, ans.type, ans.prompt, ans.response, ans.modelAnswer || ans.answer, ans.correct ? 1 : 0, ans.score, ans.feedback])));
+      getState().attempts.forEach((att) => (att.answers || []).forEach((ans) => rows.push([att.date, ans.type, ans.prompt, ans.response, ans.modelAnswer || ans.answer, ans.correct ? 1 : 0, ans.score, ans.feedback])));
       download(`wordwise-作答明细-${new Date().toISOString().slice(0, 10)}.csv`, '\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv;charset=utf-8');
       toast('作答明细 CSV 已下载', 'success'); return;
     }

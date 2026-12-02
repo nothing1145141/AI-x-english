@@ -141,7 +141,7 @@ export function mount() {
       const w = getState().words.find((x) => x.id === delBtn.dataset.del);
       if (!w) return;
       const ok = await confirmDialog('删除词条', `确定删除「${w.term}」吗？此操作不可撤销。`, '删除');
-      if (ok) { deleteWord(w.id); toast('已删除', 'success'); }
+      if (ok) { deleteWord(w.id); toast('已删除', 'success'); refresh(); }
       return;
     }
 

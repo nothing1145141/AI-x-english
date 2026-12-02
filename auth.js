@@ -187,7 +187,10 @@ function parseCookies(req) {
     if (i < 0) return;
     const k = part.slice(0, i).trim();
     const v = part.slice(i + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    // 畸形百分号转义会让 decodeURIComponent 抛错，进而把整个请求打成 500
+    if (k) {
+      try { out[k] = decodeURIComponent(v); } catch (_) { out[k] = v; }
+    }
   });
   return out;
 }

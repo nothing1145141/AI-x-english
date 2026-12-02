@@ -1,6 +1,6 @@
 // 文章阅读器：导入文章 → 分句精读 → 选中句子 AI 讲解 → 重点词加入词库
 
-import { getState, getArticle, saveArticle, patchArticle, deleteArticle, cacheSentence, patchSentence, addWords, logActivity, recordSentence } from '../store.js';
+import { getState, getArticle, saveArticle, patchArticle, deleteArticle, cacheSentence, patchSentence, addWords, logActivity, recordSentence, saveQuiz } from '../store.js';
 import { ocrArticle, ocrArticleMulti, analyzeArticle, coachSentence, translateSelection, explainWord, compressImage, generateReadingQuestions } from '../ai.js';
 import { builtinLookup } from '../gaokao.js';
 import { icon, esc, toast, modal, confirmDialog, pickFile, pickFiles, readAsDataURL, dateKey } from '../ui.js';
@@ -201,7 +201,7 @@ async function ensureCoverage(a, { force = false } = {}) {
     if (coverage.articleId !== a.id || coverage.hash !== hash) return;
     const data = computeCoverage(a.text, buildKnownSet(getState().words), dictInfo, a.hardSentences || []);
     coverage = { articleId: a.id, hash, data, loading: false, error: '' };
-    patchArticle(a.id, { coverage: coverageSummary(data) });
+    patchArticle(a.id, { coverage: Object.assign(coverageSummary(data), { hash }) });
   } catch (err) {
     coverage = { articleId: a.id, hash, data: null, loading: false, error: err.message };
   }
@@ -314,7 +314,7 @@ async function ensureListCoverage() {
       const dictInfo = await fetchDictBatch(scanWords(a.text).map((t) => t.key)).catch(() => ({}));
       if (mode !== 'list') return;
       const summary = coverageSummary(computeCoverage(a.text, buildKnownSet(getState().words), dictInfo, a.hardSentences || []));
-      patchArticle(a.id, { coverage: summary });
+      patchArticle(a.id, { coverage: Object.assign(summary, { hash }) });
       const el = document.querySelector(`[data-cov-badge="${a.id}"]`);
       if (el) {
         el.textContent = `${summary.label} · 读懂 ${Math.round(summary.knownRatio * 100)}%`;
@@ -434,8 +434,8 @@ function renderRead() {
         <article class="article-paper" id="articlePaper">
           <h2>${esc(a.title || '未命名文章')}</h2>
           ${struct.map((p, pi) => `
-            <p><span class="para-num">¶${pi + 1}</span>${p.sentences.map((s) => {
-              const idx = sentenceIndex(struct, pi, p.sentences.indexOf(s));
+            <p><span class="para-num">¶${pi + 1}</span>${p.sentences.map((s, si) => {
+              const idx = sentenceIndex(struct, pi, si);
               const has = a.sentences && a.sentences[idx];
               const hard = hardMap.get(idx);
               const tip = hard ? `长难句 · ${hard.reason || ''}｜点这句开始精读` : '点这句，先自己翻，AI 再给提示';

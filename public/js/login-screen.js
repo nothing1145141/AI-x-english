@@ -60,7 +60,7 @@ function wire(view, onSuccess) {
         const user = await loginLocal();
         onSuccess(user);
       } catch (err) {
-        errBox.textContent = esc(err.message || '操作失败');
+        errBox.textContent = err.message || '操作失败';
         busy = false;
         local.disabled = false;
       }
@@ -81,7 +81,7 @@ function wire(view, onSuccess) {
         : await register(username, password, nickname);
       onSuccess(user);
     } catch (err) {
-      errBox.textContent = esc(err.message || '操作失败');
+      errBox.textContent = err.message || '操作失败';
       busy = false;
       submit.disabled = false;
     }

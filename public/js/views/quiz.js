@@ -217,6 +217,8 @@ async function generate(params) {
     const quiz = {
       id: existing?.id || `q_${Date.now().toString(36)}`,
       date: draft?.date || dateKey(), createdAt: new Date().toISOString(), status: 'draft',
+      // 记下开始作答的时间，交卷时才有「用时」可言
+      startedAt: new Date().toISOString(),
       targetWordIds: words.map((w) => w.id), focus,
       passage: generated.passage, questions: generated.questions
     };
@@ -246,7 +248,9 @@ function objective(q, response) {
 async function submitQuiz(quiz) {
   if (take.submitting) return;
   take.submitting = true; refresh();
-  const started = quiz.startedAt || Date.now();
+  // startedAt 是 ISO 字符串：直接相减会得到 NaN（用时恒为 0），先转成毫秒时间戳
+  const startMs = new Date(quiz.startedAt || 0).getTime();
+  const started = Number.isFinite(startMs) && startMs > 0 ? startMs : Date.now();
   try {
     const subjective = quiz.questions.filter((q) => q.type === 'translation');
     const gradeMap = subjective.length

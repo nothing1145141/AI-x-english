@@ -93,9 +93,9 @@ def analyze_sentence(text, with_preview=True):
         if t.pos_ in ("VERB", "AUX") and t.dep_ in ("ROOT", "acl", "advcl", "ccomp", "xcomp", "relcl", "csubj"):
             args = {"subj": [], "obj": [], "adv": [], "clause": []}
             for c in t.children:
-                if c.dep_ in ("nsubj", "nsubjpass", "csubj"):
+                if c.dep_ in ("nsubj", "nsubjpass", "nsubj:pass", "csubj"):
                     args["subj"].append(c.text)
-                elif c.dep_ in ("dobj", "iobj", "attr", "oprd", "dative"):
+                elif c.dep_ in ("dobj", "obj", "iobj", "attr", "oprd", "dative"):
                     args["obj"].append(c.text)
                 elif c.dep_ in ("advmod", "advcl", "npadvmod"):
                     args["adv"].append(c.text)
@@ -131,13 +131,13 @@ def analyze_sentence(text, with_preview=True):
         if t.tag_ in ("WDT", "WP", "WRB"):
             # 句首前 3 个词内、充当核心论元、且其依附的动词属于主句（ROOT/ccomp）
             # 才算真疑问词；关系从句里的 that/which/who 不算
-            if t.i < 3 and t.dep_ in ("nsubj", "dobj", "advmod", "attr", "ROOT"):
+            if t.i < 3 and t.dep_ in ("nsubj", "dobj", "obj", "advmod", "attr", "ROOT"):
                 head_dep = t.head.dep_ if t.head else ""
                 if head_dep in ("ROOT", "ccomp", "xcomp") or t.dep_ == "ROOT":
                     leading_wh = True
             break
     questions = has_qmark or leading_wh
-    passive = any(t.dep_ == "nsubjpass" for t in doc) or any(t.tag_ == "VBN" and any(c.dep_ == "auxpass" for c in t.children) for t in doc)
+    passive = any(t.dep_ in ("nsubjpass", "nsubj:pass") for t in doc) or any(t.tag_ == "VBN" and any(c.dep_ in ("auxpass", "aux:pass") for c in t.children) for t in doc)
     sentence_type = "疑问句" if questions else ("被动句" if passive else "陈述句")
     complexity = "复杂" if (len(clauses) >= 2 or len(tokens) > 30) else ("中等" if (clauses or len(tokens) > 18) else "简单")
 
@@ -287,13 +287,22 @@ def main():
     port = int(os.environ.get("NLP_PORT", "8791"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     sys.stderr.write("NLP 服务已启动: http://127.0.0.1:%d (模型 %s)\n" % (port, MODEL_NAME))
+
     def handle_sig(sig, frame):
+        # 不能在这里直接调 server.shutdown()：它要等 serve_forever 退出，
+        # 而 serve_forever 正阻塞在当前这个线程里，结果就是关不掉（死锁）。
+        # 抛 KeyboardInterrupt 让主线程跳出循环，再在 finally 里关监听。
         sys.stderr.write("NLP 服务关闭\n")
-        server.shutdown()
-        sys.exit(0)
+        raise KeyboardInterrupt
+
     signal.signal(signal.SIGINT, handle_sig)
     signal.signal(signal.SIGTERM, handle_sig)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":

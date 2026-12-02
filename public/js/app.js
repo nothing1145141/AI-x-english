@@ -187,18 +187,31 @@ async function boot() {
   await startApp(me);
 }
 
-async function startApp(me) {
-  buildNav();
-  renderSideUser();
-  document.getElementById('menuBtn').innerHTML = icon('menu', 20);
-  document.getElementById('menuBtn').addEventListener('click', () => {
-    if (document.getElementById('sidebar')?.classList.contains('open')) closeSidebar();
-    else openSidebar();
-  });
-  document.getElementById('bellBtn').innerHTML = icon('bell', 19);
-  document.getElementById('bellBtn').addEventListener('click', () => go('settings'));
+// 会话过期后重新登录会再次进入 startApp：全局级的监听只能挂一次，
+// 否则菜单按钮会一次点击切两次（开了又立刻关）、路由也会重复渲染
+let globalsBound = false;
 
-  initRouter();
+async function startApp(me) {
+  if (!globalsBound) {
+    globalsBound = true;
+    buildNav();
+    document.getElementById('menuBtn').innerHTML = icon('menu', 20);
+    document.getElementById('menuBtn').addEventListener('click', () => {
+      if (document.getElementById('sidebar')?.classList.contains('open')) closeSidebar();
+      else openSidebar();
+    });
+    document.getElementById('bellBtn').innerHTML = icon('bell', 19);
+    document.getElementById('bellBtn').addEventListener('click', () => go('settings'));
+    initRouter();
+    subscribe(() => { updateStreak(); updateBadges(); });
+    onSync(({ level, text }) => {
+      const pill = document.getElementById('syncPill');
+      pill.className = `sync-pill ${level === 'busy' ? 'busy' : level === 'error' ? 'error' : ''}`;
+      pill.querySelector('span').textContent = text;
+    });
+    onChange((route) => { renderRoute(route).catch(console.error); });
+  }
+  renderSideUser();
   await init(me.id);
 
   // APK 内：默认首次授予通知权限时机由用户在设置页决定，并刷新一次系统闹钟
@@ -210,14 +223,6 @@ async function startApp(me) {
     }
   }
 
-  subscribe(() => { updateStreak(); updateBadges(); });
-  onSync(({ level, text }) => {
-    const pill = document.getElementById('syncPill');
-    pill.className = `sync-pill ${level === 'busy' ? 'busy' : level === 'error' ? 'error' : ''}`;
-    pill.querySelector('span').textContent = text;
-  });
-
-  onChange((route) => { renderRoute(route).catch(console.error); });
   await renderRoute({ name: (await import('./router.js')).getRoute().name, params: (await import('./router.js')).getRoute().params });
 
   startLocalScheduler();

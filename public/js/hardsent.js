@@ -113,7 +113,7 @@ export function pickHardSentences(sentences, nlpResult, limit = null) {
       score = Math.max(score, (words - 10) * 1.5) + (stats.clauses || 0) * 14;
       if (stats.complexity === '复杂') score += 18;
       else if (stats.complexity === '中等') score += 7;
-      if (stats.clause && stats.clause > 2) score += (stats.clause - 2) * 4;
+      if (stats.clauses && stats.clauses > 2) score += (stats.clauses - 2) * 4;
     }
     return {
       index: s.index,

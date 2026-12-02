@@ -393,8 +393,10 @@ export async function ocrArticleMulti(dataUrls, hint = '') {
 2. 逐字转录，不翻译不摘要不改写；跨页处自然衔接，不要重复或遗漏段落。
 3. 排除页眉页脚、题号、水印等非正文内容。
 ${hint ? `补充：${hint}` : ''}` },
-    ...images.map((url, i) => ({ type: 'text', text: `【第 ${i + 1} 张图片】` })),
-    ...images.map((url) => ({ type: 'image_url', image_url: { url } }))
+    ...images.flatMap((url, i) => [
+      { type: 'text', text: `【第 ${i + 1} 张图片】` },
+      { type: 'image_url', image_url: { url } }
+    ])
   ];
   const parsed = await chatJson([
     { role: 'system', content: '你是英文文章 OCR 助手，按图片顺序转录正文，输出严格 JSON。' },

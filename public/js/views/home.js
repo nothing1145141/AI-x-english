@@ -30,6 +30,7 @@ export function render() {
   const lead = bits.length ? `${bits.join('，')}。` : '今天没有到期的词，也没有待完成的卷子。';
 
   const attempts = [...state.attempts]
+    .filter((a) => Array.isArray(a.answers))   // 回译记录没有 answers，不能当作试卷行渲染
     .sort((a, b) => String(b.finishedAt || '').localeCompare(String(a.finishedAt || '')))
     .slice(0, 5);
 

@@ -58,7 +58,7 @@ function wrongWords() {
     const key = String(w.term || '').toLowerCase();
     if (!w.meaning || rows.has(key)) return;
     const wrong = w.srs?.wrong || 0;
-    const due = (w.srs?.seen || 0) > 0 && String(w.srs?.dueAt || '') <= new Date().toISOString();
+    const due = (w.srs?.seen || 0) > 0 && Number(w.srs?.dueAt || 0) <= Date.now();
     if (!wrong && !due) return;
     rows.set(key, {
       term: w.term, phonetic: w.phonetic || '', pos: w.pos || '',

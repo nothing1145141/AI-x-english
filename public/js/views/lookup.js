@@ -118,8 +118,9 @@ async function doSearch(term) {
   loading = true; refresh();
 
   // 1) 导入的 MDX 词典（先查，内容最完整）
-  mdxEntry = await mdxLookup(q);
+  const mdxHit = await mdxLookup(q);
   if (serial !== searchSerial) return;   // 期间用户又查了新词，丢弃本次后续步骤
+  mdxEntry = mdxHit;                     // 先判过期再落库，避免旧查询覆盖新词的 MDX 结果
 
   const renderDone = () => { refresh(); };
 

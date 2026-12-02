@@ -26,7 +26,7 @@ export function collectReview(state) {
     .filter((w) => isDue(w) || (w.srs?.wrong || 0) > 0)
     .sort((a, b) => mastery(a) - mastery(b) || (b.srs?.wrong || 0) - (a.srs?.wrong || 0));
   const words = {
-    count: wordPool.filter(isDue).length,
+    count: wordPool.filter((w) => isDue(w)).length,
     items: wordPool.slice(0, MAX_ITEMS).map((w) => ({
       id: w.id, term: w.term, meaning: w.meaning || '暂无释义',
       mastery: mastery(w), wrong: w.srs?.wrong || 0

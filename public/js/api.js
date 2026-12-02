@@ -24,7 +24,8 @@ export async function request(path, options = {}) {
   try { data = await res.json(); } catch (_) { /* 非 JSON 响应按 HTTP 状态处理 */ }
 
   if (res.status === 401) {
-    window.dispatchEvent(new CustomEvent('ww:unauthorized'));
+    // 登录接口自身的 401 是「账号或密码错误」，不能当成会话失效：否则会立刻重渲染登录屏、把错误提示吞掉
+    if (!String(path).startsWith('/api/auth/login')) window.dispatchEvent(new CustomEvent('ww:unauthorized'));
     const err = new Error((data && data.error) || '请先登录');
     err.status = 401;
     throw err;
