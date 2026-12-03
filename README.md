@@ -53,7 +53,7 @@ Key 的三种提供方式，任选一种，都不会进入版本库：
 
 1. 在应用「设置」页填写，前端通过 `x-api-key` 请求头透传（服务端会把设置写回本地 `config.json`，该文件不入库）。
 2. 写入本地 `config.json` 的 `apiKey` 字段。
-3. 环境变量 `WORDWISE_API_KEY`（服务端优先读取，适合本机长期使用）。
+3. 环境变量 `LZY_SAOBA`（推荐，服务端优先读取，适合本机长期使用；旧名 `WORDWISE_API_KEY` 仍兼容）。
 
 其余可调项在 `config.json`：端口、监听地址、网关地址（apiBase）、文本/视觉/批改模型、每日题量。
 代码**不内置任何默认网关与模型名**：`apiBase` 与各模型留空时，AI 功能会以可读提示拒绝，需要你自己配置兼容 OpenAI `chat/completions` 的网关。网关与模型同样支持环境变量覆盖：`WORDWISE_API_BASE`、`WORDWISE_TEXT_MODEL`、`WORDWISE_VISION_MODEL`、`WORDWISE_GRADING_MODEL`。
@@ -72,7 +72,7 @@ Key 的三种提供方式，任选一种，都不会进入版本库：
 
 仓库内提供 Worker 版本，静态资源由 Workers Assets 提供，`/api/*` 进入 [worker.js](worker.js)，学习数据与账号存 KV。线上地址：`https://test.nothing114514.dpdns.org`（自定义域，避免 workers.dev 在部分网络下无法访问）。
 
-- **测试 Key 已直接写进 `worker.js` 的 `DEFAULTS`**（免费额度，仅用于测试），也可用 `AI_API_KEY` / `AI_API_BASE` 环境变量覆盖。
+- **API Key 不写进代码**：部署前执行 `npx wrangler secret put LZY_SAOBA` 注入（`AI_API_KEY` / `WORDWISE_API_KEY` 作为旧名兼容），网关地址可用 `AI_API_BASE` 环境变量覆盖。
 - Worker 版能力边界（前端会自动降级，不会报错打断使用）：
   - 可用：文章阅读、词汇/长难句/阅读理解、背单词、复习、AI 讲解与出题、图片上传。
   - 不可用：内置 ECDICT 词典与 MDX 导入、本地 NLP 句法、语音评测、定时提醒。
@@ -82,10 +82,11 @@ Key 的三种提供方式，任选一种，都不会进入版本库：
 ```bash
 npx wrangler login
 npx wrangler kv namespace create WORDWISE_KV   # 把返回的 id 填进 wrangler.jsonc
+npx wrangler secret put LZY_SAOBA              # 粘贴自己的 API Key，只存在 Cloudflare
 npx wrangler deploy
 ```
 
-本地预览 Worker 运行时：`npx wrangler dev`（无需登录）。
+本地预览 Worker 运行时：`npx wrangler dev`（无需登录）；本地预览时把 Key 写进 `.dev.vars`（已忽略，不入库）：`LZY_SAOBA=你的Key`。
 
 ## 目录结构
 

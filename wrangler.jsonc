@@ -15,6 +15,7 @@
       "id": "72e7cf20c52146548041183feb996c98"
     }
   ],
+  // API Key 不进版本库：部署前执行 npx wrangler secret put LZY_SAOBA；本地预览写进 .dev.vars
   "vars": {
     "AI_API_BASE": "https://developer.amd.com.cn/radeon/api/v1",
     "WORDWISE_TEXT_MODEL": "Hy4-flash",

@@ -31,10 +31,9 @@ function stateKey(userId) {
   return `state:${String(userId || LOCAL_USER.id).replace(/[^a-zA-Z0-9_]/g, '')}`;
 }
 
-// 测试用免费额度 Key，直接内置，省去配置；环境变量可覆盖
+// 网关与模型默认值；API Key 只从环境变量读取（LZY_SAOBA），代码与仓库里不留任何 Key
 const DEFAULTS = {
   apiBase: 'https://developer.amd.com.cn/radeon/api/v1',
-  apiKey: 'rc-01828a8f5be1c53e73b92bf39bbd516929b0ce25c90b314c',
   textModel: 'Hy4-flash',
   visionModel: 'MiniCPM-V-4.7-35B-A3B',
   gradingModel: 'Hy4-flash',
@@ -220,7 +219,8 @@ async function route(request, env, url, p) {
 function gateway(env, request) {
   const headers = request.headers;
   const clientKey = String(headers.get('x-api-key') || '').trim();
-  const key = clientKey || String(env.AI_API_KEY || env.WORDWISE_API_KEY || DEFAULTS.apiKey).trim();
+  // Key 只来自环境变量：LZY_SAOBA（推荐）> AI_API_KEY / WORDWISE_API_KEY（兼容旧部署）
+  const key = clientKey || String(env.LZY_SAOBA || env.AI_API_KEY || env.WORDWISE_API_KEY || '').trim();
   const base = (clientKey
     ? String(headers.get('x-api-base') || '').trim()
     : String(env.AI_API_BASE || env.WORDWISE_API_BASE || DEFAULTS.apiBase).trim()) || '';

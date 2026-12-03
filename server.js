@@ -696,7 +696,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/config') {
       send(res, 200, {
         apiBase: config.apiBase,
-        hasServerKey: !!config.apiKey,
+        // 服务端 Key 可能来自环境变量（LZY_SAOBA）而不是 config.json，按实际解析结果回报
+        hasServerKey: !!(modelconfig.envKey() || config.apiKey),
         textModel: config.textModel,
         visionModel: config.visionModel,
         gradingModel: config.gradingModel,

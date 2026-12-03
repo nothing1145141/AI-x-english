@@ -261,7 +261,7 @@ function renderDone() {
       </div>
     </div>
     ${wrongList.length ? `<section class="card mt16">
-      <div class="card-head"><div><h2>需要复习</h2><div class="sub">这些词本轮答错过，已记录到阅读错词</div></div></div>
+      <div class="card-head"><div><h2>需要复习</h2><div class="sub">这些词本轮答错过，${scope === 'wrong' ? '仍留在阅读错词里，下一轮先出现' : '下一轮会优先出现'}</div></div></div>
       <div class="grid grid-2">${wrongList.map((w) => `<div class="learn-wrong">
         <b>${esc(w.term)}</b><button class="tts-btn" type="button" data-speak="${esc(w.term)}" title="听发音" aria-label="听 ${esc(w.term)} 的发音">${icon('volume', 12)}</button><span class="tiny muted">${esc(w.phonetic || '')}</span>
         <div class="small">${esc(w.meaning)}</div></div>`).join('')}</div>
