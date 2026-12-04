@@ -51,6 +51,16 @@ async function getJSZip() {
   return jszipPromise;
 }
 
+/**
+ * 预热解析依赖：pdf.js 有 1.9MB，等真点「选择电子书」再拉会有明显等待。
+ * 在入口悬停 / 展开导入面板时先下载，真正解析时已经就绪。
+ */
+export function prefetchEbook(format = 'pdf') {
+  if (format === 'pdf') getPdfjs().catch(() => { /* 预热失败不打扰用户 */ });
+  else if (format === 'docx') getMammoth().catch(() => {});
+  else if (format === 'epub') getJSZip().catch(() => {});
+}
+
 /* ============================================================
    文本工具
    ============================================================ */

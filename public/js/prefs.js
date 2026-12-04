@@ -5,6 +5,7 @@
 import { getSettings } from './store.js';
 
 const FONT = { s: '16px', m: '17px', l: '19px' };
+const TYPEFACE = { serif: 'var(--font-serif)', sans: 'var(--font-ui)' };
 const LEADING = { tight: '1.85', normal: '2.05', loose: '2.35' };
 const MEASURE = { narrow: '52ch', normal: '62ch', wide: '74ch' };
 const THEME_COLOR = { light: '#f7f4ec', dark: '#141618' };
@@ -47,6 +48,7 @@ export function applyPrefs() {
   if (meta) meta.setAttribute('content', THEME_COLOR[theme] || THEME_COLOR.light);
 
   root.style.setProperty('--reader-font-size', FONT[s.readerFont] || FONT.m);
+  root.style.setProperty('--reader-font-family', TYPEFACE[s.readerTypeface] || TYPEFACE.serif);
   root.style.setProperty('--reader-line-height', LEADING[s.readerLeading] || LEADING.normal);
   root.style.setProperty('--reader-measure', MEASURE[s.readerMeasure] || MEASURE.normal);
 

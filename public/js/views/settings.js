@@ -133,7 +133,7 @@ export function render() {
         </section>
 
         <section class="card mt16">
-          <div class="card-head"><div><h2>外观与阅读</h2><div class="sub">深色模式、正文字号、行距与版心宽度</div></div>${icon('reader', 18)}</div>
+          <div class="card-head"><div><h2>外观与阅读</h2><div class="sub">深色模式、正文字体与字号、行距、版心宽度</div></div>${icon('reader', 18)}</div>
           <div class="field"><label>主题</label>
             <div class="row" role="radiogroup" aria-label="主题">
               ${[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([v, l]) => `
@@ -141,7 +141,12 @@ export function render() {
             </div>
             <div class="tiny muted mt8">选「跟随系统」时，系统切换深浅色会立即生效。</div>
           </div>
-          <div class="grid grid-3">
+          <div class="grid grid-4">
+            <div class="field"><label>正文字体</label>
+              <select class="select" data-setting="readerTypeface">
+                ${[['serif', '衬线'], ['sans', '无衬线']].map(([v, l]) => `<option value="${v}" ${(s.readerTypeface || 'serif') === v ? 'selected' : ''}>${l}</option>`).join('')}
+              </select>
+            </div>
             <div class="field"><label>正文字号</label>
               <select class="select" data-setting="readerFont">
                 ${[['s', '小'], ['m', '中'], ['l', '大']].map(([v, l]) => `<option value="${v}" ${(s.readerFont || 'm') === v ? 'selected' : ''}>${l}</option>`).join('')}
@@ -279,7 +284,7 @@ export function mount() {
     const el = e.target;
     const key = el.dataset?.setting;
     if (!key) return;
-    if (key === 'theme' || key === 'readerFont' || key === 'readerLeading' || key === 'readerMeasure') {
+    if (key === 'theme' || key === 'readerFont' || key === 'readerTypeface' || key === 'readerLeading' || key === 'readerMeasure') {
       setSettings({ [key]: el.value });
       applyPrefs();
       refresh();   // 单选组需要重渲染才能反映选中态

@@ -48,7 +48,19 @@ function buildNav() {
   tabs.setAttribute('role', 'tablist');
   tabs.setAttribute('aria-label', '主要导航');
   tabs.innerHTML = NAV.filter((n) => n.tab).map((n) => `
-    <button class="tab-item" data-nav="${n.name}" type="button" role="tab" aria-selected="false">${icon(n.icon, 20)}<span>${n.label}</span></button>`).join('');
+    <button class="tab-item" data-nav="${n.name}" type="button" role="tab" aria-selected="false" tabindex="-1">${icon(n.icon, 20)}<span>${n.label}</span></button>`).join('');
+
+  // 底栏是 tablist：左右方向键在当前 tab 之间移动并激活，焦点不会掉出底栏
+  tabs.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const items = [...tabs.querySelectorAll('[role="tab"]')];
+    const i = items.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    const next = items[(i + (e.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length];
+    next.focus();
+    go(next.dataset.nav);
+  });
 
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-nav]');
@@ -86,8 +98,18 @@ function updateChrome(route) {
     // 屏幕阅读器需要显式的当前位置；视觉上的 .active 类它们看不到
     if (active) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
-    if (el.getAttribute('role') === 'tab') el.setAttribute('aria-selected', active ? 'true' : 'false');
+    if (el.getAttribute('role') === 'tab') {
+      el.setAttribute('aria-selected', active ? 'true' : 'false');
+      // roving tabindex：只有当前项能 Tab 进来，左右键在项间移动
+      el.tabIndex = active ? 0 : -1;
+    }
   });
+  // 当前页不在底栏里（复习 / 句库 / 设置）时，仍要留一个可 Tab 的入口
+  const tabbar = document.getElementById('tabbar');
+  if (tabbar && !tabbar.querySelector('[role="tab"][aria-selected="true"]')) {
+    const firstTab = tabbar.querySelector('[role="tab"]');
+    if (firstTab) firstTab.tabIndex = 0;
+  }
 }
 
 function updateStreak() {
@@ -102,24 +124,42 @@ function updateBadges() {
 }
 
 let routeSerial = 0;
+
+function prefersReducedMotion() {
+  try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_) { return false; }
+}
+
+/** 换页：支持 View Transition 的浏览器做一次淡入淡出，其余直接替换 */
 async function renderRoute(route) {
   const serial = ++routeSerial;
   stopSpeaking();          // 换页面时停掉正在进行的朗读
   const old = document.getElementById('view');
   const fresh = document.createElement('main');
   fresh.className = 'view'; fresh.id = 'view';
-  old.replaceWith(fresh);
 
   updateChrome(route);
   const view = VIEWS[route.name] || VIEWS.home;
   fresh.innerHTML = view.render(route.params || {});
   updateStreak();
   updateBadges();
-  // 并发导航防护：mount 内部往往有 await，恢复执行时 DOM 可能已被更新的路由替换；
-  // 序号不一致说明本次已过期，直接放弃，避免把旧视图的监听器挂到新 DOM 上
-  if (serial !== routeSerial) return;
-  try { await view.mount?.(route.params || {}); }
-  catch (err) { console.error('[view mount]', err); }
+
+  // 并发导航防护：startViewTransition 的回调是异步的，排队期间可能又点了一次导航；
+  // 序号不一致说明本次已过期，直接放弃，避免旧视图盖掉新视图
+  const commit = () => {
+    if (serial !== routeSerial) return;
+    old.replaceWith(fresh);
+    try {
+      const p = view.mount?.(route.params || {});
+      if (p && typeof p.catch === 'function') p.catch((err) => console.error('[view mount]', err));
+    } catch (err) {
+      console.error('[view mount]', err);
+    }
+  };
+
+  if (document.startViewTransition && !prefersReducedMotion()) {
+    try { document.startViewTransition(commit); return; } catch (_) { /* 回退到直接替换 */ }
+  }
+  commit();
 }
 
 function renderSideUser() {

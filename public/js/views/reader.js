@@ -9,11 +9,12 @@ import { nlpSentence } from '../nlp.js';
 import { detectHardSentences, articleHash } from '../hardsent.js';
 import { openBacktrans } from '../backtrans.js';
 import { splitSentences } from '../textsplit.js';
-import { parseEbookFile, renderPdfToImages, EBOOK_ACCEPT, FORMAT_LABELS, countWords as countEbookWords } from '../ebook.js';
+import { parseEbookFile, renderPdfToImages, prefetchEbook, EBOOK_ACCEPT, FORMAT_LABELS, countWords as countEbookWords } from '../ebook.js';
 import { scanWords, buildKnownSet, computeCoverage, coverageSummary, fetchDictBatch, unknownSurfaceSet, normalizeTerm } from '../coverage.js';
 import { matchArticleVocab, articleVocabEntries, highlightSentence } from '../article-vocab.js';
 import { applyAnswer, newSession, beginQuiz, pickOption, nextCard } from '../drill.js';
 import { go, refresh, getRoute } from '../router.js';
+import { speak } from '../tts.js';
 
 let mode = 'list';            // list | read
 let currentId = null;
@@ -44,6 +45,21 @@ let reading = { articleId: null, answers: {}, submitted: false, busy: false, err
 /** 当前文章的生词覆盖率（内存缓存，摘要另存文章对象供列表展示） */
 let coverage = { articleId: null, hash: '', data: null, loading: false, error: '' };
 let showUnknown = false;     // 生词高亮开关
+
+/* ---------- 超长文章：分段渐进渲染 ----------
+   几百句的文章一次性 innerHTML 会卡住主线程：先铺前 12 段，
+   滚到底部的哨兵进入视口后再续 12 段。刷新页面时按已展开的段数重铺，
+   避免覆盖率回来触发 refreshKeep 时正文突然变短、滚动位置被拽回。 */
+const PARA_CHUNK = 12;
+const LAZY_SENTENCE_AFTER = 300;
+let lazyArticleId = '';
+let revealedParas = 0;
+let lazyCtx = null;          // { struct, hardMap, unknownSet, coreSet, explained, sentenceCount }
+
+/* ---------- 移动端长按句子菜单 ---------- */
+let longPressTimer = null;
+let longPressFiredAt = 0;
+let sentenceMenu = null;
 
 /**
  * 当前的精读对话会话
@@ -429,6 +445,184 @@ function revealImportPanel() {
 
 /* ---------- 渲染：阅读 ---------- */
 
+/** 单段模板：首屏与「继续展开」共用，保证高亮、序号、无障碍说明一致 */
+function paraHTML(p, pi, ctx) {
+  const paraText = p.sentences.join(' ');
+  const inner = p.sentences.map((s, si) => {
+    const idx = sentenceIndex(ctx.struct, pi, si);
+    const has = ctx.explained && ctx.explained[idx];
+    const hard = ctx.hardMap.get(idx);
+    const tip = hard ? `长难句 · ${hard.reason || ''}｜点这句开始精读` : '点这句，先自己翻，AI 再给提示';
+    // 长难句原因写进 title，屏幕阅读器读不到，另给一个只读文本节点
+    const descId = hard ? `hard-why-${idx}` : '';
+    // 句子本身可聚焦：键盘用户也能逐句进入精读，而不只是鼠标能点
+    return `<span class="sentence ${idx === activeIndex ? 'active' : ''} ${has ? 'explained' : ''} ${hard ? 'hard-sentence' : ''}" data-si="${idx}" tabindex="0" role="button"${descId ? ` aria-describedby="${descId}"` : ''} title="${esc(tip)}">${highlightSentence(s, { unknown: ctx.unknownSet, core: ctx.coreSet })}</span>${hard ? `<span class="sr-only" id="${descId}">为什么是长难句：${esc(hard.reason || '句子结构复杂')}。</span>` : ''}`;
+  }).join(' ');
+  return `
+            <p><span class="para-num" aria-hidden="true">¶${pi + 1}</span><button class="para-play tts-btn" type="button" data-speak="${esc(paraText)}" title="朗读第 ${pi + 1} 段" aria-label="朗读第 ${pi + 1} 段">${icon('volume', 12)}</button>${inner}</p>`;
+}
+
+/**
+ * 正文铺开：普通文章一次铺完；三百句以上的长文先铺前 12 段并留一个哨兵，
+ * 由 IntersectionObserver 在接近视口时续铺。
+ */
+function articleBody(struct, ctx) {
+  const total = struct.length;
+  const lazy = (ctx.sentenceCount || 0) > LAZY_SENTENCE_AFTER;
+  const shown = lazy ? Math.min(total, Math.max(revealedParas, PARA_CHUNK)) : total;
+  const html = struct.slice(0, shown).map((p, i) => paraHTML(p, i, ctx)).join('');
+  revealedParas = shown;
+  lazyCtx = shown < total ? ctx : null;
+  if (shown >= total) return html;
+  return `${html}<div class="para-loader" id="paraLoader" aria-hidden="true"><span class="loading"></span> 继续向下滚动，展开后面的段落</div>`;
+}
+
+/** 续铺 count 段（已经铺完则自动清掉哨兵） */
+function appendParagraphs(count) {
+  const ctx = lazyCtx;
+  if (!ctx) return;
+  const start = revealedParas;
+  const end = Math.min(ctx.struct.length, start + count);
+  if (end <= start) return;
+  const html = ctx.struct.slice(start, end).map((p, i) => paraHTML(p, start + i, ctx)).join('');
+  const loader = document.getElementById('paraLoader');
+  if (loader) loader.insertAdjacentHTML('beforebegin', html);
+  else document.getElementById('articlePaper')?.insertAdjacentHTML('beforeend', html);
+  revealedParas = end;
+  if (end >= ctx.struct.length) {
+    loader?.remove();
+    lazyCtx = null;
+  }
+}
+
+function revealAllParagraphs() {
+  if (!lazyCtx) return;
+  appendParagraphs(lazyCtx.struct.length);
+}
+
+/* ---------- 移动端：长按句子弹出小菜单 ----------
+   页边朗读按钮在 ≤900px 会被隐藏（放不下），长按是手机上的替代入口。 */
+
+function closeSentenceMenu() {
+  if (!sentenceMenu) return;
+  sentenceMenu.remove();
+  sentenceMenu = null;
+  document.removeEventListener('pointerdown', onMenuOutside, true);
+  document.removeEventListener('keydown', onMenuKey, true);
+  window.removeEventListener('scroll', closeSentenceMenu, true);
+  window.removeEventListener('resize', closeSentenceMenu);
+}
+
+function onMenuOutside(e) {
+  if (sentenceMenu && !sentenceMenu.contains(e.target)) closeSentenceMenu();
+}
+
+function onMenuKey(e) {
+  if (e.key === 'Escape') closeSentenceMenu();
+}
+
+function openSentenceMenu(idx, x, y) {
+  closeSentenceMenu();
+  const a = getArticle(currentId);
+  if (!a) return;
+  const sentence = flattenSentences(splitArticle(a.text))[idx] || '';
+  if (!sentence) return;
+
+  const menu = document.createElement('div');
+  menu.className = 'sentence-menu';
+  menu.setAttribute('role', 'menu');
+  menu.innerHTML = `
+    <button type="button" role="menuitem" data-smenu="listen">${icon('volume', 13)} 听这句</button>
+    <button type="button" role="menuitem" data-smenu="coach">${icon('chat', 13)} 精读这句</button>
+    <button type="button" role="menuitem" data-smenu="vocab">${icon('book', 13)} 加入词库</button>`;
+  document.body.appendChild(menu);
+
+  // 触点下方优先；贴到屏幕底部时翻到上方
+  const rect = menu.getBoundingClientRect();
+  const left = Math.min(Math.max(8, x - rect.width / 2), Math.max(8, window.innerWidth - rect.width - 8));
+  const top = y + 14 + rect.height > window.innerHeight ? Math.max(8, y - rect.height - 14) : y + 14;
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+
+  menu.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-smenu]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const act = btn.dataset.smenu;
+    closeSentenceMenu();
+    if (act === 'listen') { speak(sentence); return; }
+    if (act === 'coach') { selectionText = ''; openCoach(idx); return; }
+    if (act === 'vocab') addSentenceVocab(sentence);
+  });
+
+  sentenceMenu = menu;
+  document.addEventListener('pointerdown', onMenuOutside, true);
+  document.addEventListener('keydown', onMenuKey, true);
+  window.addEventListener('scroll', closeSentenceMenu, true);
+  window.addEventListener('resize', closeSentenceMenu);
+}
+
+/** 长按菜单里的「加入词库」：把这句里命中词表的重点词收进词库 */
+function addSentenceVocab(sentence) {
+  const a = getArticle(currentId);
+  if (!a) return;
+  const v = matchArticleVocab(a.text);
+  const padded = ` ${String(sentence).toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim()} `;
+  const hits = [...v.core, ...v.extra].filter((w) => {
+    const term = String(w.term || '').toLowerCase().trim();
+    return term && padded.includes(` ${term} `);
+  });
+  if (!hits.length) { toast('这句里没有可入库的重点词，试试直接精读它', 'info'); return; }
+  const r = addWords(articleVocabEntries(hits, a.id));
+  logActivity(dateKey(), { wordsAdded: r.added });
+  toast(r.added ? `已加入 ${r.added} 个重点词` : '这些词已经在词库里了', 'success');
+}
+
+/** 绑定长按：pointer 事件配对，移动超过 10px 或抬手即取消 */
+function bindSentenceLongPress(paper) {
+  let start = null;
+
+  paper.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return;   // 桌面端有页边按钮与点击，不需要长按
+    const sent = e.target.closest?.('.sentence');
+    if (!sent) return;
+    clearTimeout(longPressTimer);
+    start = { x: e.clientX, y: e.clientY };
+    try { sent.setPointerCapture(e.pointerId); } catch (_) { /* 老浏览器 */ }
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      longPressFiredAt = Date.now();
+      if (start) openSentenceMenu(Number(sent.dataset.si), start.x, start.y);
+      try { navigator.vibrate?.(12); } catch (_) { /* 不支持震动 */ }
+    }, 500);
+
+    const onMove = (ev) => {
+      if (start && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 10) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+    const onEnd = () => {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+      start = null;
+      sent.removeEventListener('pointermove', onMove);
+      sent.removeEventListener('pointerup', onEnd);
+      sent.removeEventListener('pointercancel', onEnd);
+      try { sent.releasePointerCapture(e.pointerId); } catch (_) { /* 已释放 */ }
+    };
+    sent.addEventListener('pointermove', onMove);
+    sent.addEventListener('pointerup', onEnd);
+    sent.addEventListener('pointercancel', onEnd);
+  });
+
+  // 长按后系统会再弹一个「复制/查询」菜单，和我们的菜单叠在一起
+  paper.addEventListener('contextmenu', (e) => {
+    if (e.target.closest?.('.sentence') && Date.now() - longPressFiredAt < 900) e.preventDefault();
+  });
+}
+
 function renderRead() {
   const a = getArticle(currentId);
   if (!a) { mode = 'list'; return renderList(); }
@@ -444,8 +638,12 @@ function renderRead() {
   const coreSet = showCore ? vocab.surfaces : null;
   const rv = readingData(a);
   const vocabTotal = vocab.coreCount + vocab.extraCount;
+  // 换文章时重置分段渲染进度；同一篇刷新则按已展开的段数继续铺
+  if (lazyArticleId !== a.id) { lazyArticleId = a.id; revealedParas = 0; }
+  const ctx = { struct, hardMap, unknownSet, coreSet, explained: a.sentences, sentenceCount: sentences.length };
+  const bodyHTML = articleBody(struct, ctx);
   return `
-    <div class="row reader-actions" style="margin-bottom:14px">
+    <div class="row reader-actions no-print" style="margin-bottom:14px">
       <button class="btn btn-sm" data-action="backList">${icon('arrowLeft', 14)} 文章列表</button>
       <div style="flex:1"></div>
       ${cov ? `<button class="btn btn-sm ${showUnknown ? 'btn-primary' : ''}" data-action="toggleUnknown" title="标出未掌握的词">
@@ -454,6 +652,7 @@ function renderRead() {
         ${analysisBusy ? `<span class="loading"></span> ${esc(analysisStage || '分析中…')}` : `${icon('sparkles', 14)} ${a.analysis ? '重新分析' : 'AI 分析全文'}`}</button>
       <button class="btn btn-sm" data-speak-article="${a.id}" title="从头朗读全文">${icon('volume', 14)} 听全文</button>
       ${mode === 'read' ? `<button class="btn btn-sm" data-action="goHistory">${icon('chat', 13)} 句库</button>` : ''}
+      <button class="btn btn-sm" data-action="printArticle" title="打印或导出 PDF">${icon('file', 14)} 打印</button>
       <button class="btn btn-sm btn-ghost" data-action="deleteArticle" title="删除文章">${icon('trash', 14)}</button>
     </div>
 
@@ -461,25 +660,14 @@ function renderRead() {
       <div>
         <article class="article-paper" id="articlePaper">
           <h2>${esc(a.title || '未命名文章')}</h2>
-          ${struct.map((p, pi) => {
-            const paraText = p.sentences.join(' ');
-            return `
-            <p><span class="para-num" aria-hidden="true">¶${pi + 1}</span><button class="para-play tts-btn" type="button" data-speak="${esc(paraText)}" title="朗读第 ${pi + 1} 段" aria-label="朗读第 ${pi + 1} 段">${icon('volume', 12)}</button>${p.sentences.map((s, si) => {
-              const idx = sentenceIndex(struct, pi, si);
-              const has = a.sentences && a.sentences[idx];
-              const hard = hardMap.get(idx);
-              const tip = hard ? `长难句 · ${hard.reason || ''}｜点这句开始精读` : '点这句，先自己翻，AI 再给提示';
-              // 句子本身可聚焦：键盘用户也能逐句进入精读，而不只是鼠标能点
-              return `<span class="sentence ${idx === activeIndex ? 'active' : ''} ${has ? 'explained' : ''} ${hard ? 'hard-sentence' : ''}" data-si="${idx}" tabindex="0" role="button" title="${esc(tip)}">${highlightSentence(s, { unknown: unknownSet, core: coreSet })}</span>`;
-            }).join(' ')}</p>`;
-          }).join('')}
+          ${bodyHTML}
         </article>
-        <div class="selection-bar" id="selBar">
+        <div class="selection-bar no-print" id="selBar">
           <span class="sel-text">${selectionText ? `已选中：${esc(selectionText.slice(0, 60))}` : '点句子开始精读：先自己翻，AI 只给提示，翻得差不多了再给完整讲解'}</span>
           ${selectionText ? `<button class="btn btn-sm" data-action="translateSel">${icon('chat', 13)} 翻译选中</button>` : ''}
           ${selectionText ? `<button class="btn btn-sm btn-primary" data-action="explainSel">${icon('sparkles', 13)} 精读选中</button>` : ''}
         </div>
-        <div class="tiny muted mt8">共 ${sentences.length} 句 · ${countWordsEn(a.text)} 词 · 紫色下划线是本地 NLP 挑出的长难句${vocabTotal ? ` · 词表命中 ${vocabTotal} 词` : ''}${shown ? ` · 生词 ${shown.unknown} 个 · 读懂约 ${Math.round(shown.knownRatio * 100)}%` : ''}</div>
+        <div class="tiny muted mt8 no-print">共 ${sentences.length} 句 · ${countWordsEn(a.text)} 词 · 紫色下划线是本地 NLP 挑出的长难句${vocabTotal ? ` · 词表命中 ${vocabTotal} 词` : ''}${shown ? ` · 生词 ${shown.unknown} 个 · 读懂约 ${Math.round(shown.knownRatio * 100)}%` : ''}</div>
       </div>
 
       <div class="study-col">
@@ -1092,7 +1280,12 @@ function scrollCoachIntoView(force = false) {
 
 /** 定位回原文：滚动到指定句子并短暂高亮（全文分析卡的重点词/难句跳转用） */
 function jumpToSentence(si) {
-  const el = document.querySelector(`#articlePaper .sentence[data-si="${si}"]`);
+  let el = document.querySelector(`#articlePaper .sentence[data-si="${si}"]`);
+  if (!el) {
+    // 长文章的句子可能还没铺出来：先把剩余段落铺完再找
+    revealAllParagraphs();
+    el = document.querySelector(`#articlePaper .sentence[data-si="${si}"]`);
+  }
   if (!el) { toast('没有找到对应的句子', 'error'); return; }
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   el.classList.add('anchor-flash');
@@ -1293,7 +1486,37 @@ export function mount() {
         if (sel && sel.length > 1) { selectionText = sel.slice(0, 300); refreshKeep(); }
       }, 100);
     });
+    bindSentenceLongPress(paper);
   }
+
+  // 超长文章：哨兵接近视口时续铺下一批段落
+  const paraLoader = view.querySelector('#paraLoader');
+  if (paraLoader && lazyCtx) {
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver((entries) => {
+        if (!entries.some((x) => x.isIntersecting)) return;
+        // 一次铺到哨兵被推出预取范围为止：段落很短时避免「一直停在原地」
+        for (let i = 0; i < 8; i++) {
+          appendParagraphs(PARA_CHUNK);
+          const el = document.getElementById('paraLoader');
+          if (!el) { io.disconnect(); return; }
+          if (el.getBoundingClientRect().top > window.innerHeight + 600) break;
+        }
+      }, { rootMargin: '600px 0px' });
+      io.observe(paraLoader);
+    } else {
+      revealAllParagraphs();
+    }
+  }
+
+  // pdf.js 首次使用要拉 1.9MB：悬停 / 聚焦电子书入口或展开导入面板时预热
+  const warmEbook = () => prefetchEbook('pdf');
+  view.querySelectorAll('[data-action="pickEbook"]').forEach((el) => {
+    el.addEventListener('pointerenter', warmEbook, { once: true });
+    el.addEventListener('focusin', warmEbook, { once: true });
+  });
+  const impMore = view.querySelector('.imp-more');
+  if (impMore) impMore.addEventListener('toggle', () => { if (impMore.open) warmEbook(); }, { once: true });
 
   // 精读输入框：草稿实时保存、Ctrl/Cmd+Enter 提交、桌面端自动聚焦
   const thread = view.querySelector('.coach-thread');
@@ -1339,6 +1562,8 @@ export function mount() {
   });
 
   view.addEventListener('click', async (e) => {
+    // 长按菜单刚弹出时的那次 click 要吞掉，否则会顺手打开精读
+    if (Date.now() - longPressFiredAt < 600) { longPressFiredAt = 0; e.preventDefault(); return; }
     const sentenceEl = e.target.closest('.sentence');
     if (sentenceEl && !e.target.closest('[data-action]')) {
       const idx = Number(sentenceEl.dataset.si);
@@ -1406,6 +1631,7 @@ export function mount() {
       return;
     }
     if (a === 'goHistory') { go('history'); return; }
+    if (a === 'printArticle') { revealAllParagraphs(); setTimeout(() => window.print(), 80); return; }
     if (a === 'hardItem') { openCoach(Number(btn.dataset.i)); return; }
     if (a === 'jumpSentence') { jumpToSentence(Number(btn.dataset.si)); return; }
 

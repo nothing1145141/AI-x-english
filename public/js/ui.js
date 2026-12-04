@@ -76,16 +76,43 @@ export function toast(message, type = 'info', ms = 2600) {
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 let modalSeq = 0;
 let openModals = 0;
+let lockedScrollY = 0;
 
+/**
+ * iOS Safari 的 overflow:hidden 锁不住背景滚动（尤其弹窗内再滚时）。
+ * 改成 body 定宽定高 + position:fixed 负偏移，关闭时把 scrollY 还回去。
+ */
 function lockScroll() {
-  if (openModals++ === 0 && !document.documentElement.classList.contains('modal-open')) {
-    document.documentElement.classList.add('modal-open');
-  }
+  if (openModals++ > 0) return;
+  const root = document.documentElement;
+  if (root.classList.contains('modal-open')) return;
+  lockedScrollY = window.scrollY || window.pageYOffset || 0;
+  const body = document.body;
+  const scrollbar = window.innerWidth - root.clientWidth;
+  body.style.position = 'fixed';
+  body.style.top = `-${lockedScrollY}px`;
+  body.style.left = '0';
+  body.style.right = '0';
+  body.style.width = '100%';
+  if (scrollbar > 0) body.style.paddingRight = `${scrollbar}px`;
+  root.classList.add('modal-open');
 }
 
 function unlockScroll() {
   if (openModals > 0) openModals--;
-  if (openModals === 0) document.documentElement.classList.remove('modal-open');
+  if (openModals !== 0) return;
+  const root = document.documentElement;
+  const body = document.body;
+  const y = lockedScrollY;
+  body.style.position = '';
+  body.style.top = '';
+  body.style.left = '';
+  body.style.right = '';
+  body.style.width = '';
+  body.style.paddingRight = '';
+  root.classList.remove('modal-open');
+  // 归还位置：instant 避免关闭弹窗后又滚一段
+  window.scrollTo({ top: y, behavior: 'instant' });
 }
 
 export function modal({ title, body, actions = [], wide = false, closable = true, onMount }) {

@@ -1,7 +1,7 @@
-import { getState } from '../store.js';
+import { getState, getSettings, setSettings } from '../store.js';
 import { computeStats } from '../stats.js';
 import { icon, esc, fmtDate } from '../ui.js';
-import { go } from '../router.js';
+import { go, refresh } from '../router.js';
 import { collectReview } from '../review.js';
 
 export const title = '今天';
@@ -47,6 +47,8 @@ export function render() {
         <button class="btn btn-primary" data-action="lookup" type="button">查一个词</button>
       </div>
     </div>
+
+    ${renderOnboarding(state, st)}
 
     <div class="ledger">
       <div><span>词库</span><b>${st.totalWords}<em>${st.dueCount} 个到期</em></b></div>
@@ -127,6 +129,62 @@ export function render() {
 
 function wordCount(text) {
   return String(text || '').split(/\s+/).filter(Boolean).length;
+}
+
+/* ---------- 首启动引导：三步走完即消失 ---------- */
+
+/** 三步的完成条件都从真实数据推出来，不额外存状态 */
+function onboardSteps(state, st) {
+  const quizToday = state.quizzes.some((q) => q.date === st.todayKey);
+  const attempted = state.attempts.some((a) => String(a.finishedAt || '').slice(0, 10) === st.todayKey) || st.today.questions > 0;
+  return [
+    {
+      key: 'import', done: state.articles.length > 0,
+      title: '导入第一篇文章', desc: '粘贴一段英文，或用拍照 OCR 识别课本',
+      action: 'import', label: '去导入'
+    },
+    {
+      key: 'quiz', done: quizToday,
+      title: '出今天的卷子', desc: '按到期词与掌握度自动组题',
+      action: 'quizToday', label: '去出卷'
+    },
+    {
+      key: 'learn', done: attempted,
+      title: '开始复习', desc: '做完一份卷子，或背掉一批到期词',
+      action: 'learn', label: '去复习'
+    }
+  ];
+}
+
+function onboardingDone(state, st) {
+  // 已经做过卷子或复习过的老用户不再需要引导
+  if (state.attempts.length || state.quizzes.length) return true;
+  return onboardSteps(state, st).every((x) => x.done);
+}
+
+function renderOnboarding(state, st) {
+  const s = getSettings();
+  if (s.onboarded) return '';
+  const steps = onboardSteps(state, st);
+  // 已经全部走完就不必再占版面；mount 里会把它标记成已引导
+  if (onboardingDone(state, st)) return '';
+  return `<section class="card onboard">
+    <div class="card-head">
+      <div><h2>第一次用？三步就能转起来</h2>
+        <div class="sub">导入文章 → 出今天的卷子 → 开始复习；随时可以跳过</div></div>
+      <button class="btn btn-sm btn-ghost" data-action="onboardDone" type="button">跳过</button>
+    </div>
+    <ol class="onboard-steps">
+      ${steps.map((x, i) => `
+        <li class="${x.done ? 'done' : ''}">
+          <span class="onboard-no">${x.done ? icon('check', 12) : i + 1}</span>
+          <div class="onboard-main"><b>${x.title}</b><span>${x.desc}</span></div>
+          ${x.done
+            ? '<span class="pill success">已完成</span>'
+            : `<button class="btn btn-sm ${i === 0 ? 'btn-primary' : ''}" data-action="${x.action}" type="button">${x.label}</button>`}
+        </li>`).join('')}
+    </ol>
+  </section>`;
 }
 
 /* ---------- 复习：以前不牢固的内容 ---------- */
@@ -212,6 +270,11 @@ function cut(text, n) {
 }
 
 export function mount() {
+  // 三步都完成了就自动收起引导，不再打扰
+  const state = getState();
+  const st = computeStats(state);
+  if (!getSettings().onboarded && onboardingDone(state, st)) setSettings({ onboarded: true });
+
   document.getElementById('view').addEventListener('click', (e) => {
     const target = e.target.closest('[data-action]');
     if (!target) return;
@@ -223,6 +286,8 @@ export function mount() {
     else if (a === 'words') go('words');
     else if (a === 'quizzes') go('quiz');
     else if (a === 'learn') go('learn');
+    else if (a === 'quizToday') go('quiz');
+    else if (a === 'onboardDone') { setSettings({ onboarded: true }); refresh(); }
     else if (a === 'take') go('quiz', { mode: 'take' });
     else if (a === 'result') go('quiz', { mode: 'result', id: target.dataset.id });
     else if (a === 'reviewLearn') go('learn', { scope: 'wrong', t: String(Date.now()) });

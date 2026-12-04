@@ -53,8 +53,11 @@ export const DEFAULT_SETTINGS = {
   // 外观与阅读偏好：auto 跟随系统；阅读偏好只影响文章正文
   theme: 'auto',
   readerFont: 'm',
+  readerTypeface: 'serif',
   readerLeading: 'normal',
-  readerMeasure: 'normal'
+  readerMeasure: 'normal',
+  // 新用户的三步引导看过（或主动跳过）后置 true
+  onboarded: false
 };
 
 function normalize(input = {}) {
