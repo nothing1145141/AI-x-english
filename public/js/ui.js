@@ -71,19 +71,52 @@ export function toast(message, type = 'info', ms = 2600) {
   }, ms);
 }
 
+/* ---------- 弹窗：焦点陷阱 + 滚动锁 + 焦点归还 ---------- */
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+let modalSeq = 0;
+let openModals = 0;
+
+function lockScroll() {
+  if (openModals++ === 0 && !document.documentElement.classList.contains('modal-open')) {
+    document.documentElement.classList.add('modal-open');
+  }
+}
+
+function unlockScroll() {
+  if (openModals > 0) openModals--;
+  if (openModals === 0) document.documentElement.classList.remove('modal-open');
+}
+
 export function modal({ title, body, actions = [], wide = false, closable = true, onMount }) {
   return new Promise((resolve) => {
     const root = document.getElementById('modalRoot');
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
+    const titleId = `modal-title-${++modalSeq}`;
     overlay.innerHTML = `
-      <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
-        <div class="modal-head"><h3>${esc(title)}</h3>${closable ? `<button class="icon-btn" data-close type="button">${icon('x', 17)}</button>` : ''}</div>
+      <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="${titleId}">
+        <div class="modal-head"><h3 id="${titleId}">${esc(title)}</h3>${closable ? `<button class="icon-btn" data-close type="button" aria-label="关闭">${icon('x', 17)}</button>` : ''}</div>
         <div class="modal-body">${body || ''}</div>
         ${actions.length ? `<div class="modal-foot">${actions.map((a, i) => `<button class="btn ${a.cls || ''}" data-act="${i}" type="button">${esc(a.label)}</button>`).join('')}</div>` : ''}
       </div>`;
+    // 关闭后焦点要回到打开弹窗的那个控件，否则键盘用户会被扔回页面开头
+    const opener = document.activeElement;
     root.appendChild(overlay);
-    const done = (value) => { overlay.remove(); resolve(value); };
+    lockScroll();
+
+    let closed = false;
+    const done = (value) => {
+      if (closed) return;
+      closed = true;
+      overlay.remove();
+      unlockScroll();
+      if (opener && typeof opener.focus === 'function' && document.contains(opener)) {
+        try { opener.focus({ preventScroll: true }); } catch (_) { opener.focus(); }
+      }
+      resolve(value);
+    };
+
     if (typeof onMount === 'function') {
       try { onMount(overlay); } catch (e) { console.error('[modal onMount]', e); }
     }
@@ -98,7 +131,20 @@ export function modal({ title, body, actions = [], wide = false, closable = true
         done(value);
       }
     });
-    overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape' && closable) done(null); });
+
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && closable) { e.preventDefault(); return done(null); }
+      if (e.key !== 'Tab') return;
+      // 焦点必须留在弹窗内：从最后一个往后 Tab 回到第一个，反之亦然
+      const items = [...overlay.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetWidth || el.offsetHeight || el === document.activeElement);
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !overlay.contains(active))) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (active === last || !overlay.contains(active))) { e.preventDefault(); first.focus(); }
+    });
+
     const first = overlay.querySelector('input, textarea, select, [data-act]');
     if (first) setTimeout(() => first.focus(), 50);
   });

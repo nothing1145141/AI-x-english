@@ -21,6 +21,8 @@ let busy = false;
 let activeIndex = -1;         // 当前选中的句子序号
 let selectionText = '';       // 用户划词文本
 let analysisBusy = false;
+// 全文分析一般十几秒，只说「分析中」用户不知道卡在哪一步，按时间推进文案
+let analysisStage = '';
 let importDraft = { title: '', text: '', source: '', photos: [], fileName: '', hint: '', ebook: null };
 let showImport = false;
 let ebookBusy = false;
@@ -140,18 +142,22 @@ function renderHardCard(a, list) {
 
 function renderList() {
   const articles = getState().articles;
+  const hasList = articles.length > 0;
   return `
     <section class="card">
       <div class="card-head">
         <div><h2>我的文章 <span class="pill">${articles.length}</span></h2><div class="sub">每篇文章都可精读、讲解、提取重点词</div></div>
-        <div class="quick-photo-row">
+        ${hasList ? `<div class="quick-photo-row">
           <button class="btn btn-sm quick-photo" data-action="quickPhotoArticle" ${busy ? 'disabled' : ''} title="拍照或选一张文章照片，识别后预览保存">${icon('camera', 14)} 拍照</button>
           <button class="btn btn-primary btn-sm" data-action="newImport">${icon('plus', 14)} 导入文章</button>
-        </div>
+        </div>` : ''}
       </div>
-      ${articles.length ? `<div class="grid grid-2">${articles.map((a) => articleCard(a)).join('')}</div>`
-        : `<div class="empty">${icon('reader', 34)}<h3>还没有文章</h3><p>粘贴一段英文、上传 TXT 或拍一张文章照片开始精读</p>
-           <button class="btn btn-primary btn-sm" data-action="newImport">导入第一篇文章</button></div>`}
+      ${hasList ? `<div class="grid grid-2">${articles.map((a) => articleCard(a)).join('')}</div>`
+        : `<div class="empty">${icon('reader', 34)}<h3>还没有文章</h3><p>粘贴一段英文开始精读，或者拍一张文章照片</p>
+           <div class="row" style="justify-content:center;gap:8px;flex-wrap:wrap">
+             <button class="btn btn-primary btn-sm" data-action="newImport">${icon('plus', 13)} 导入第一篇文章</button>
+             <button class="btn btn-sm" data-action="quickPhotoArticle" ${busy ? 'disabled' : ''}>${icon('camera', 13)} 拍照导入</button>
+           </div></div>`}
     </section>
     ${renderImportPanel()}
   `;
@@ -328,46 +334,56 @@ function renderImportPanel() {
   if (!showImport) return '';
   const d = importDraft;
   const eb = d.ebook;
+  // 常见路径是「粘贴一段英文」，所以粘贴区放在第一屏；
+  // 电子书 / 拍照 / TXT 收进折叠区，需要时再展开，不再把首屏铺满
   return `
-    <section class="card mt16">
-      <div class="card-head"><div><h2>导入文章</h2><div class="sub">PDF / Word / EPUB 电子书，或粘贴文本、拍照 OCR</div></div>
-        <button class="btn btn-sm btn-ghost" data-action="closeImport">${icon('x', 14)}</button></div>
+    <section class="card mt16" id="importPanel">
+      <div class="card-head"><div><h2>导入文章</h2><div class="sub">粘贴一段英文最快；也可以传电子书或拍照 OCR</div></div>
+        <button class="btn btn-sm btn-ghost" data-action="closeImport" type="button" aria-label="关闭导入面板">${icon('x', 14)}</button></div>
 
       <div class="field">
-        <label>电子书导入（PDF · Word · EPUB · TXT · MD · HTML · RTF）</label>
-        <div class="file-drop" data-action="pickEbook">
-          ${ebookBusy
-            ? `<span class="loading"></span><div class="mt8">${esc(ebookProgress || '解析中…')}</div>`
-            : eb
-              ? `<div class="row" style="justify-content:center;gap:10px;flex-wrap:wrap">
-                   <span class="pill success">${esc(FORMAT_LABELS[eb.format] || eb.format)}</span>
-                   <strong>${esc(eb.fileName || '')}</strong>
-                 </div>
-                 <div class="tiny muted mt8">
-                   ${eb.pages ? `${eb.pages} 页 · ` : ''}${eb.chapters ? `${eb.chapters} 章 · ` : ''}${countEbookWords(eb.text)} 词 · ${eb.text.length} 字符
-                 </div>
-                 ${eb.needsOcr ? `<div class="tiny mt8" style="color:#c0392b">⚠ 这份 PDF 几乎提取不到文字，可能是扫描件。点下方「转图片 OCR」。</div>` : ''}
-                 ${eb.warnings?.length ? `<div class="tiny muted mt8">⚠ ${esc(eb.warnings.join('；'))}</div>` : ''}`
-              : `${icon('upload', 28)}<div class="mt8">点击选择电子书文件</div><div class="tiny mt8">PDF 按版面还原段落 · Word 提取正文 · EPUB 按章节顺序拼接</div>`}
-        </div>
-        <div class="row mt12">
-          <button class="btn btn-primary" data-action="pickEbook" ${ebookBusy ? 'disabled' : ''}>${icon('upload', 14)} 选择电子书</button>
-          ${eb ? `<button class="btn btn-ghost btn-sm" data-action="clearEbook">移除</button>` : ''}
-          ${eb?.needsOcr ? `<button class="btn btn-accent btn-sm" data-action="ebookToOcr" ${ebookBusy ? 'disabled' : ''}>${icon('camera', 13)} 转图片 OCR</button>` : ''}
-        </div>
+        <label for="impText">正文（直接粘贴或输入）</label>
+        <textarea class="textarea" id="impText" style="min-height:180px" placeholder="把英文文章粘贴到这里，保存后即可逐句精读…">${esc(d.text)}</textarea>
       </div>
 
-      <div class="grid grid-2 mt16">
-        <div>
-          <div class="field"><label>文章标题</label>
-            <input class="input" id="impTitle" placeholder="例如：The Power of Habit" value="${esc(d.title)}" /></div>
-          <div class="field"><label>正文（可直接编辑）</label>
-            <textarea class="textarea" id="impText" style="min-height:200px" placeholder="导入电子书后正文会出现在这里，也可以直接粘贴英文文章…">${esc(d.text)}</textarea></div>
+      <div class="grid grid-2">
+        <div class="field"><label for="impTitle">文章标题</label>
+          <input class="input" id="impTitle" placeholder="例如：The Power of Habit" value="${esc(d.title)}" /></div>
+        <div class="field"><label aria-hidden="true">&nbsp;</label>
           <button class="btn btn-accent btn-block" data-action="savePaste" ${busy || !d.text.trim() ? 'disabled' : ''}>
-            ${busy ? '<span class="loading"></span> 处理中…' : `${icon('check')} 保存并开始阅读`}</button>
-        </div>
-        <div>
-          <div class="field"><label>拍照 / 相册导入（支持多张，OCR 整篇）</label>
+            ${busy ? '<span class="loading"></span> 处理中…' : `${icon('check')} 保存并开始阅读`}</button></div>
+      </div>
+
+      <details class="imp-more">
+        <summary>其他导入方式：电子书（PDF · Word · EPUB）· 拍照 OCR · TXT</summary>
+
+        <div class="grid grid-2 mt16">
+          <div class="field">
+            <label>电子书导入（PDF · Word · EPUB · TXT · MD · HTML · RTF）</label>
+            <div class="file-drop" data-action="pickEbook">
+              ${ebookBusy
+                ? `<span class="loading"></span><div class="mt8">${esc(ebookProgress || '解析中…')}</div>`
+                : eb
+                  ? `<div class="row" style="justify-content:center;gap:10px;flex-wrap:wrap">
+                       <span class="pill success">${esc(FORMAT_LABELS[eb.format] || eb.format)}</span>
+                       <strong>${esc(eb.fileName || '')}</strong>
+                     </div>
+                     <div class="tiny muted mt8">
+                       ${eb.pages ? `${eb.pages} 页 · ` : ''}${eb.chapters ? `${eb.chapters} 章 · ` : ''}${countEbookWords(eb.text)} 词 · ${eb.text.length} 字符
+                     </div>
+                     ${eb.needsOcr ? `<div class="tiny mt8" style="color:var(--danger)">⚠ 这份 PDF 几乎提取不到文字，可能是扫描件。点下方「转图片 OCR」。</div>` : ''}
+                     ${eb.warnings?.length ? `<div class="tiny muted mt8">⚠ ${esc(eb.warnings.join('；'))}</div>` : ''}`
+                  : `${icon('upload', 28)}<div class="mt8">点击选择电子书文件</div><div class="tiny mt8">PDF 按版面还原段落 · Word 提取正文 · EPUB 按章节顺序拼接</div>`}
+            </div>
+            <div class="row mt12">
+              <button class="btn btn-primary" data-action="pickEbook" ${ebookBusy ? 'disabled' : ''}>${icon('upload', 14)} 选择电子书</button>
+              ${eb ? `<button class="btn btn-ghost btn-sm" data-action="clearEbook">移除</button>` : ''}
+              ${eb?.needsOcr ? `<button class="btn btn-accent btn-sm" data-action="ebookToOcr" ${ebookBusy ? 'disabled' : ''}>${icon('camera', 13)} 转图片 OCR</button>` : ''}
+            </div>
+          </div>
+
+          <div class="field">
+            <label>拍照 / 相册导入（支持多张，OCR 整篇）</label>
             <div class="file-drop" data-action="pickArticlePhoto">
               ${importDraft.photos.length
                 ? `<div class="photo-grid">${importDraft.photos.map((p, i) => `
@@ -384,19 +400,31 @@ function renderImportPanel() {
               <button class="btn btn-sm" data-action="pickArticlePhoto" type="button">${icon('image', 13)} 从相册选择</button>
             </div>
             ${importDraft.photos.length ? `<div class="tiny muted mt8">已选 ${importDraft.photos.length} 张图片，将按选择顺序拼接正文</div>` : ''}
+            <div class="field mt12"><label for="impHint">补充说明（可选）</label>
+              <input class="input" id="impHint" placeholder="例如：只识别正文，忽略题目" value="${esc(d.hint)}" /></div>
+            <div class="row">
+              <button class="btn" data-action="pickTxt">${icon('upload', 14)} 上传 TXT</button>
+              <button class="btn btn-primary" data-action="runArticleOcr" ${busy || !importDraft.photos.length ? 'disabled' : ''}>
+                ${busy ? '<span class="loading"></span> 识别中…' : `${icon('sparkles', 14)} OCR 识别${importDraft.photos.length > 1 ? ` ${importDraft.photos.length} 张` : '文章'}`}</button>
+            </div>
           </div>
-          <div class="field"><label>补充说明（可选）</label>
-            <input class="input" id="impHint" placeholder="例如：只识别正文，忽略题目" value="${esc(d.hint)}" /></div>
-          <div class="row">
-            <button class="btn" data-action="pickTxt">${icon('upload', 14)} 上传 TXT</button>
-            <button class="btn btn-primary" data-action="runArticleOcr" ${busy || !importDraft.photos.length ? 'disabled' : ''}>
-              ${busy ? '<span class="loading"></span> 识别中…' : `${icon('sparkles', 14)} OCR 识别${importDraft.photos.length > 1 ? ` ${importDraft.photos.length} 张` : '文章'}`}</button>
-          </div>
-          <div class="feedback mt16">${icon('info', 14)} 电子书解析在本地完成，不上传原文件；只有点「AI 分析全文」时才会发送正文文本。</div>
         </div>
-      </div>
+
+        <div class="feedback mt16">${icon('info', 14)} 电子书解析在本地完成，不上传原文件；只有点「AI 分析全文」时才会发送正文文本。</div>
+      </details>
     </section>
   `;
+}
+
+/** 面板插在最下方：不滚动过去、不聚焦，用户会以为按钮没反应 */
+function revealImportPanel() {
+  requestAnimationFrame(() => {
+    const panel = document.getElementById('importPanel');
+    if (!panel) return;
+    panel.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    // 平滑滚动途中抢焦点会打断滚动，等它落定再聚焦（preventScroll 避免二次跳动）
+    setTimeout(() => document.getElementById('impText')?.focus({ preventScroll: true }), 320);
+  });
 }
 
 /* ---------- 渲染：阅读 ---------- */
@@ -423,7 +451,7 @@ function renderRead() {
       ${cov ? `<button class="btn btn-sm ${showUnknown ? 'btn-primary' : ''}" data-action="toggleUnknown" title="标出未掌握的词">
         ${icon('highlighter', 13)} ${showUnknown ? '隐藏生词' : '生词高亮'}</button>` : ''}
       <button class="btn btn-sm" data-action="articleAnalysis" ${analysisBusy ? 'disabled' : ''}>
-        ${analysisBusy ? '<span class="loading"></span>' : `${icon('sparkles', 14)} ${a.analysis ? '重新分析' : 'AI 分析全文'}`}</button>
+        ${analysisBusy ? `<span class="loading"></span> ${esc(analysisStage || '分析中…')}` : `${icon('sparkles', 14)} ${a.analysis ? '重新分析' : 'AI 分析全文'}`}</button>
       <button class="btn btn-sm" data-speak-article="${a.id}" title="从头朗读全文">${icon('volume', 14)} 听全文</button>
       ${mode === 'read' ? `<button class="btn btn-sm" data-action="goHistory">${icon('chat', 13)} 句库</button>` : ''}
       <button class="btn btn-sm btn-ghost" data-action="deleteArticle" title="删除文章">${icon('trash', 14)}</button>
@@ -433,14 +461,18 @@ function renderRead() {
       <div>
         <article class="article-paper" id="articlePaper">
           <h2>${esc(a.title || '未命名文章')}</h2>
-          ${struct.map((p, pi) => `
-            <p><span class="para-num">¶${pi + 1}</span>${p.sentences.map((s, si) => {
+          ${struct.map((p, pi) => {
+            const paraText = p.sentences.join(' ');
+            return `
+            <p><span class="para-num" aria-hidden="true">¶${pi + 1}</span><button class="para-play tts-btn" type="button" data-speak="${esc(paraText)}" title="朗读第 ${pi + 1} 段" aria-label="朗读第 ${pi + 1} 段">${icon('volume', 12)}</button>${p.sentences.map((s, si) => {
               const idx = sentenceIndex(struct, pi, si);
               const has = a.sentences && a.sentences[idx];
               const hard = hardMap.get(idx);
               const tip = hard ? `长难句 · ${hard.reason || ''}｜点这句开始精读` : '点这句，先自己翻，AI 再给提示';
-              return `<span class="sentence ${idx === activeIndex ? 'active' : ''} ${has ? 'explained' : ''} ${hard ? 'hard-sentence' : ''}" data-si="${idx}" title="${esc(tip)}">${highlightSentence(s, { unknown: unknownSet, core: coreSet })}<button class="tts-btn tts-inline" type="button" data-speak="${esc(s)}" title="听这句" aria-label="听这句：${esc(s.slice(0, 40))}">${icon('volume', 13)}</button></span>`;
-            }).join(' ')}</p>`).join('')}
+              // 句子本身可聚焦：键盘用户也能逐句进入精读，而不只是鼠标能点
+              return `<span class="sentence ${idx === activeIndex ? 'active' : ''} ${has ? 'explained' : ''} ${hard ? 'hard-sentence' : ''}" data-si="${idx}" tabindex="0" role="button" title="${esc(tip)}">${highlightSentence(s, { unknown: unknownSet, core: coreSet })}</span>`;
+            }).join(' ')}</p>`;
+          }).join('')}
         </article>
         <div class="selection-bar" id="selBar">
           <span class="sel-text">${selectionText ? `已选中：${esc(selectionText.slice(0, 60))}` : '点句子开始精读：先自己翻，AI 只给提示，翻得差不多了再给完整讲解'}</span>
@@ -1294,6 +1326,18 @@ export function mount() {
     siConsumed = false;
   }
 
+  // 句子可 tabindex=0：键盘用 Enter / 空格进入精读，和点击等价
+  view.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+    const sentenceEl = e.target.closest?.('.sentence');
+    if (!sentenceEl || e.target.closest('[data-action]')) return;
+    e.preventDefault();
+    const idx = Number(sentenceEl.dataset.si);
+    selectionText = '';
+    if (coach && coach.index === idx) { refreshKeep(); scrollCoachIntoView(); return; }
+    openCoach(idx);
+  });
+
   view.addEventListener('click', async (e) => {
     const sentenceEl = e.target.closest('.sentence');
     if (sentenceEl && !e.target.closest('[data-action]')) {
@@ -1321,7 +1365,7 @@ export function mount() {
     }
     const a = btn.dataset.action;
 
-    if (a === 'newImport') { collectImport(); showImport = true; refreshMe(); return; }
+    if (a === 'newImport') { collectImport(); showImport = true; refreshMe(); revealImportPanel(); return; }
     if (a === 'quickPhotoArticle') {
       // 拍照快捷流：直接调起相机/选图 → OCR → 打开导入面板预览（已自动填好）→ 检查后保存
       // 比原流程少 2-3 步；多张照片/电子书仍走「导入文章」完整面板
@@ -1342,6 +1386,7 @@ export function mount() {
         toast(`识别完成：${countWordsEn(r.text)} 词，检查无误后点保存`, 'success');
       } catch (err) { toast(`拍照识别失败：${err.message}`, 'error', 5000); }
       busy = false; refreshMe();
+      if (showImport) revealImportPanel();
       return;
     }
     if (a === 'pickArticleCamera') {
@@ -1704,7 +1749,9 @@ export function mount() {
         toast('正文未变化，已直接使用缓存的分析结果；修改正文后可重新分析', 'info');
         return;
       }
-      analysisBusy = true; refreshMe();
+      analysisBusy = true; analysisStage = '解析段落…'; refreshMe();
+      const stage2 = setTimeout(() => { analysisStage = '挑生词与长难句…'; refreshMe(); }, 7000);
+      const stage3 = setTimeout(() => { analysisStage = '定位回原文…'; refreshMe(); }, 18000);
       try {
         // 把阅读器分句传给 AI 分析：AI 返回的重点词/长难句会逐条定位回原文（anchor）
         const sentences = flattenSentences(splitArticle(art.text)).map((text, index) => ({ index, text }));
@@ -1713,7 +1760,8 @@ export function mount() {
         const stats = an.hardSentences.filter((x) => x.anchor?.anchored).length;
         toast(`全文分析已生成 · 难句定位 ${stats}/${an.hardSentences.length}`, 'success');
       } catch (err) { toast(`分析失败：${err.message}`, 'error', 5000); }
-      analysisBusy = false; refreshMe();
+      clearTimeout(stage2); clearTimeout(stage3);
+      analysisBusy = false; analysisStage = ''; refreshMe();
       return;
     }
 

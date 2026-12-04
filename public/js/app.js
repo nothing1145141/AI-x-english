@@ -7,6 +7,7 @@ import { computeStats } from './stats.js';
 import { icon } from './ui.js';
 import { initRouter, onChange, go } from './router.js';
 import { startLocalScheduler } from './reminder.js';
+import { applyPrefs } from './prefs.js';
 
 import * as home from './views/home.js';
 import * as reader from './views/reader.js';
@@ -44,8 +45,10 @@ function buildNav() {
       ? `<div class="nav-group">${n.group}</div>` : '';
     return `${head}<button class="nav-item" data-nav="${n.name}" type="button">${icon(n.icon)}<span>${n.label}</span><span class="badge hide" data-badge="${n.name}"></span></button>`;
   }).join('');
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', '主要导航');
   tabs.innerHTML = NAV.filter((n) => n.tab).map((n) => `
-    <button class="tab-item" data-nav="${n.name}" type="button">${icon(n.icon, 20)}<span>${n.label}</span></button>`).join('');
+    <button class="tab-item" data-nav="${n.name}" type="button" role="tab" aria-selected="false">${icon(n.icon, 20)}<span>${n.label}</span></button>`).join('');
 
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-nav]');
@@ -77,7 +80,14 @@ function updateChrome(route) {
   const subtitle = typeof view.subtitle === 'function' ? view.subtitle(route.params) : view.subtitle;
   document.getElementById('pageTitle').textContent = title;
   document.getElementById('pageSubtitle').textContent = subtitle;
-  document.querySelectorAll('[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === safeName));
+  document.querySelectorAll('[data-nav]').forEach((el) => {
+    const active = el.dataset.nav === safeName;
+    el.classList.toggle('active', active);
+    // 屏幕阅读器需要显式的当前位置；视觉上的 .active 类它们看不到
+    if (active) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+    if (el.getAttribute('role') === 'tab') el.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
 }
 
 function updateStreak() {
@@ -213,6 +223,8 @@ async function startApp(me) {
   }
   renderSideUser();
   await init(me.id);
+  // 主题与阅读偏好要在首屏渲染前落地，避免浅色闪一下再变深色
+  applyPrefs();
 
   // APK 内：默认首次授予通知权限时机由用户在设置页决定，并刷新一次系统闹钟
   if (isNative()) {

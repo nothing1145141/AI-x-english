@@ -1,4 +1,4 @@
-const CACHE = 'wordwise-v31';
+const CACHE = 'wordwise-v32';
 // 预缓存清单必须覆盖 public/js 下所有实际存在的模块（含视图静态 import 的依赖），
 // 否则新装设备离线冷启动时对应功能直接挂掉。新增 JS 模块后务必同步这里并 bump CACHE。
 const ASSETS = [
@@ -7,14 +7,15 @@ const ASSETS = [
   './js/anchor.js', './js/nlpcross.js', './js/article-vocab.js', './js/vocab1000.js', './js/coverage.js', './js/review.js', './js/drill.js',
   './js/auth.js', './js/login-screen.js', './js/textsplit.js', './js/dict.js', './js/mdx.js', './js/gaokao.js',
   './js/ebook.js', './js/tts.js',
-  './js/reminder.js', './js/router.js', './js/srs.js',
+  './js/reminder.js', './js/router.js', './js/srs.js', './js/prefs.js',
   './js/backtrans.js', './js/hardsent.js', './js/nlp.js', './js/profile.js',
   './js/stats.js', './js/store.js', './js/ui.js', './js/viz.js',
   './js/views/home.js', './js/views/import.js', './js/views/words.js', './js/views/learn.js',
   './js/views/reader.js', './js/views/history.js', './js/views/lookup.js',
-  './js/views/quiz.js', './js/views/dashboard.js', './js/views/settings.js',
-  './vendor/pdfjs/pdf.min.mjs', './vendor/pdfjs/pdf.worker.min.mjs',
-  './vendor/mammoth.min.js', './vendor/jszip.min.js'
+  './js/views/quiz.js', './js/views/dashboard.js', './js/views/settings.js'
+  // 注意：vendor/ 下的 pdf.js(1.9MB)、mammoth、jszip 故意不在预缓存里 ——
+  // 首装就把 2.4MB 拉下来太贵，它们是「导入电子书」才用到的；下面 fetch 的静态分支
+  // 会在首次真正使用时把它们写入缓存，之后离线同样可用
 ];
 
 self.addEventListener('install', (e) => {

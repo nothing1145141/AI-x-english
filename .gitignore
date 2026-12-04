@@ -34,6 +34,9 @@ config.json
 exec-approvals.json
 ps-exe.txt
 
+# 前端评审截图（本地对照用，不入库）
+.review/
+
 # Python 编译产物
 __pycache__/
 *.pyc

@@ -49,7 +49,12 @@ export const DEFAULT_SETTINGS = {
   reminderEnabled: false,
   reminderTime: '20:00',
   pushSubscribed: false,
-  autoReminderReady: false
+  autoReminderReady: false,
+  // 外观与阅读偏好：auto 跟随系统；阅读偏好只影响文章正文
+  theme: 'auto',
+  readerFont: 'm',
+  readerLeading: 'normal',
+  readerMeasure: 'normal'
 };
 
 function normalize(input = {}) {

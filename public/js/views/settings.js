@@ -7,6 +7,7 @@ import { nlpStatus } from '../nlp.js';
 import { refresh } from '../router.js';
 import { mdxStatus, uploadMdxFile, importMdx, deleteMdxDict, formatBytes, clearMdxCache } from '../mdx.js';
 import { ttsAvailable, englishVoices, getVoiceURI, setVoice, getRate, setRate, speak, RATE_OPTIONS, onVoicesReady } from '../tts.js';
+import { applyPrefs } from '../prefs.js';
 
 export const title = '设置';
 export const subtitle = 'API Key、本地 NLP、朗读、提醒与数据管理';
@@ -132,6 +133,35 @@ export function render() {
         </section>
 
         <section class="card mt16">
+          <div class="card-head"><div><h2>外观与阅读</h2><div class="sub">深色模式、正文字号、行距与版心宽度</div></div>${icon('reader', 18)}</div>
+          <div class="field"><label>主题</label>
+            <div class="row" role="radiogroup" aria-label="主题">
+              ${[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([v, l]) => `
+                <label class="row small" style="gap:7px"><input type="radio" name="theme" value="${v}" data-setting="theme" ${(s.theme || 'auto') === v ? 'checked' : ''} /> ${l}</label>`).join('')}
+            </div>
+            <div class="tiny muted mt8">选「跟随系统」时，系统切换深浅色会立即生效。</div>
+          </div>
+          <div class="grid grid-3">
+            <div class="field"><label>正文字号</label>
+              <select class="select" data-setting="readerFont">
+                ${[['s', '小'], ['m', '中'], ['l', '大']].map(([v, l]) => `<option value="${v}" ${(s.readerFont || 'm') === v ? 'selected' : ''}>${l}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field"><label>行距</label>
+              <select class="select" data-setting="readerLeading">
+                ${[['tight', '紧凑'], ['normal', '标准'], ['loose', '宽松']].map(([v, l]) => `<option value="${v}" ${(s.readerLeading || 'normal') === v ? 'selected' : ''}>${l}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field"><label>版心宽度</label>
+              <select class="select" data-setting="readerMeasure">
+                ${[['narrow', '窄'], ['normal', '标准'], ['wide', '宽']].map(([v, l]) => `<option value="${v}" ${(s.readerMeasure || 'normal') === v ? 'selected' : ''}>${l}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="feedback">${icon('info', 14)} 阅读偏好只作用于文章正文，不影响其他页面；深色模式下同样生效。</div>
+        </section>
+
+        <section class="card mt16">
           <div class="card-head"><div><h2>每日提醒</h2><div class="sub">${isNative() ? '系统通知 + 定时闹钟（关闭 App 也生效）' : '应用内通知 + Web Push'}</div></div>${icon('bell', 18)}</div>
           <div class="spread"><div><strong class="small">开启每日提醒</strong><div class="tiny muted">到点推送一条学习提示</div></div>
             <label class="switch"><input type="checkbox" data-setting="reminderEnabled" ${s.reminderEnabled ? 'checked' : ''} /><i></i></label></div>
@@ -249,6 +279,12 @@ export function mount() {
     const el = e.target;
     const key = el.dataset?.setting;
     if (!key) return;
+    if (key === 'theme' || key === 'readerFont' || key === 'readerLeading' || key === 'readerMeasure') {
+      setSettings({ [key]: el.value });
+      applyPrefs();
+      refresh();   // 单选组需要重渲染才能反映选中态
+      return;
+    }
     if (key === 'apiMode') { setSettings({ apiMode: el.value }); refresh(); return; }
     if (key === 'dailyCount') setSettings({ dailyCount: Number(el.value) });
     if (key === 'reminderEnabled') {

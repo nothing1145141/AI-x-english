@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { URL } = require('url');
 const nlp = require('./nlp-client');
 const speech = require('./speech-client');
@@ -220,6 +221,11 @@ async function readJsonBody(req, limit) {
   catch (_) { throw new Error('JSON 解析失败'); }
 }
 
+// 只压文本类：图片/字体/PDF 已经是压缩格式，再压只会浪费 CPU
+const COMPRESSIBLE_EXT = new Set(['.js', '.mjs', '.css', '.html', '.webmanifest', '.json', '.svg', '.txt', '.map']);
+function isCompressible(ext) { return COMPRESSIBLE_EXT.has(ext); }
+function acceptsGzip(req) { return /\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')); }
+
 function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
   if (rel === '/' || rel === '/index.html') rel = '/index.html';
@@ -241,6 +247,18 @@ function serveStatic(req, res, pathname) {
   // 代码类资源必须每次校验，否则改了代码用户拿不到新版；静态资源可长缓存
   const isCode = ['.js', '.mjs', '.css', '.html', '.webmanifest'].includes(ext);
   const cache = target.endsWith('sw.js') || isCode ? 'no-cache' : 'public, max-age=300';
+  // 文本类资源压缩：styles.css 近百 KB、前端又是几十个 ES module，
+  // 手机走局域网冷启动时省下的是实打实的秒数
+  if (isCompressible(ext) && acceptsGzip(req)) {
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': cache,
+      'Content-Encoding': 'gzip',
+      'Vary': 'Accept-Encoding'
+    });
+    fs.createReadStream(target).pipe(zlib.createGzip({ level: 6 })).pipe(res);
+    return;
+  }
   res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache });
   fs.createReadStream(target).pipe(res);
 }
