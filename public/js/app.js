@@ -124,6 +124,7 @@ function updateBadges() {
 }
 
 let routeSerial = 0;
+let activeView = null;
 
 function prefersReducedMotion() {
   try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_) { return false; }
@@ -136,6 +137,7 @@ async function renderRoute(route) {
   const old = document.getElementById('view');
   const fresh = document.createElement('main');
   fresh.className = 'view'; fresh.id = 'view';
+  fresh.tabIndex = -1;      // 供「跳到主内容」聚焦，不进入 Tab 序列
 
   updateChrome(route);
   const view = VIEWS[route.name] || VIEWS.home;
@@ -147,6 +149,9 @@ async function renderRoute(route) {
   // 序号不一致说明本次已过期，直接放弃，避免旧视图盖掉新视图
   const commit = () => {
     if (serial !== routeSerial) return;
+    // 上一屏的 window 级监听 / observer 在这里统一释放
+    try { activeView?.unmount?.(); } catch (err) { console.error('[view unmount]', err); }
+    activeView = view;
     old.replaceWith(fresh);
     try {
       const p = view.mount?.(route.params || {});
@@ -157,7 +162,14 @@ async function renderRoute(route) {
   };
 
   if (document.startViewTransition && !prefersReducedMotion()) {
-    try { document.startViewTransition(commit); return; } catch (_) { /* 回退到直接替换 */ }
+    try {
+      const vt = document.startViewTransition(commit);
+      // 连续导航时浏览器会跳过上一次转场，ready/finished 会 reject；
+      // 不接住会变成 unhandledrejection，在控制台里看起来像报错
+      vt.ready.catch(() => {});
+      vt.finished.catch(() => {});
+      return;
+    } catch (_) { /* 回退到直接替换 */ }
   }
   commit();
 }
@@ -241,6 +253,49 @@ async function boot() {
 // 否则菜单按钮会一次点击切两次（开了又立刻关）、路由也会重复渲染
 let globalsBound = false;
 
+/* ---------- 全局状态条：离线提示 / 新版本就绪 ---------- */
+
+function mountBanner(id, text, actionLabel, onAction) {
+  if (document.getElementById(id)) return;
+  const el = document.createElement('div');
+  el.id = id;
+  el.className = 'app-banner';
+  el.setAttribute('role', 'status');
+  const span = document.createElement('span');
+  span.textContent = text;
+  el.appendChild(span);
+  if (actionLabel) {
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-sm btn-primary';
+    btn.type = 'button';
+    btn.textContent = actionLabel;
+    btn.addEventListener('click', onAction, { once: true });
+    el.appendChild(btn);
+  }
+  document.body.appendChild(el);
+}
+
+function setupNetworkBanner() {
+  const sync = () => {
+    if (navigator.onLine) { document.getElementById('netBanner')?.remove(); return; }
+    mountBanner('netBanner', '当前离线：AI 分析与在线查词不可用，阅读、词库与复习仍可正常使用');
+  };
+  window.addEventListener('online', sync);
+  window.addEventListener('offline', sync);
+  sync();
+}
+
+// sw.js 里 install 阶段已经 skipWaiting，新 SW 会立刻接管；
+// 但页面还在跑旧 JS，所以提示用户刷新一次
+function setupSwUpdate() {
+  if (!('serviceWorker' in navigator)) return;
+  let hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) { hadController = true; return; }   // 首次安装，不打扰
+    mountBanner('updateBanner', '新版本已就绪', '刷新', () => location.reload());
+  });
+}
+
 async function startApp(me) {
   if (!globalsBound) {
     globalsBound = true;
@@ -253,6 +308,23 @@ async function startApp(me) {
     document.getElementById('bellBtn').innerHTML = icon('bell', 19);
     document.getElementById('bellBtn').addEventListener('click', () => go('settings'));
     initRouter();
+    setupNetworkBanner();
+    setupSwUpdate();
+    // 快捷键统一入口：视图只实现 onKey，输入框 / 弹窗里不拦截
+    window.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return;
+      if (document.getElementById('modalRoot')?.childElementCount) return;
+      activeView?.onKey?.(e);
+    });
+    // 跳过导航：只移焦点，不改 hash（否则会被 hash 路由当成路由）
+    document.getElementById('skipLink')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      const view = document.getElementById('view');
+      view?.focus({ preventScroll: true });
+      view?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    });
     subscribe(() => { updateStreak(); updateBadges(); });
     onSync(({ level, text }) => {
       const pill = document.getElementById('syncPill');

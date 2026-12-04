@@ -61,6 +61,36 @@ let longPressTimer = null;
 let longPressFiredAt = 0;
 let sentenceMenu = null;
 
+/* ---------- 挂载期资源：换页时统一释放 ---------- */
+let readerAbort = null;
+let paraObserver = null;
+
+export function unmount() {
+  readerAbort?.abort();
+  readerAbort = null;
+  paraObserver?.disconnect();
+  paraObserver = null;
+  closeSentenceMenu();
+}
+
+/* ---------- 文章解析缓存 ----------
+   选区变化、覆盖率回填都会重走 renderRead；分词与词表匹配是纯函数，
+   按 id + 正文缓存住，长文里每选一次文字就不必重算整篇。 */
+let parsedCache = { id: '', text: '', struct: null, sentences: null, vocab: null };
+
+function parsedArticle(a) {
+  if (parsedCache.id === a.id && parsedCache.text === a.text) return parsedCache;
+  const struct = splitArticle(a.text);
+  parsedCache = {
+    id: a.id,
+    text: a.text,
+    struct,
+    sentences: flattenSentences(struct),
+    vocab: matchArticleVocab(a.text)
+  };
+  return parsedCache;
+}
+
 /**
  * 当前的精读对话会话
  * { index, sentence, context, turns:[{role,text,score,verdict,focus,question,stage}],
@@ -445,6 +475,22 @@ function revealImportPanel() {
 
 /* ---------- 渲染：阅读 ---------- */
 
+/** 选择栏单独渲染：选区变化只换这一块，不重建整篇文章 */
+function selBarHTML() {
+  const hint = selectionText
+    ? `已选中：${esc(selectionText.slice(0, 60))}`
+    : '点句子开始精读：先自己翻，AI 只给提示，翻得差不多了再给完整讲解';
+  return `<span class="sel-text">${hint}</span>${selectionText
+    ? `<button class="btn btn-sm" data-action="translateSel">${icon('chat', 13)} 翻译选中</button>
+       <button class="btn btn-sm btn-primary" data-action="explainSel">${icon('sparkles', 13)} 精读选中</button>`
+    : ''}`;
+}
+
+function updateSelectionBar() {
+  const bar = document.getElementById('selBar');
+  if (bar) bar.innerHTML = selBarHTML();
+}
+
 /** 单段模板：首屏与「继续展开」共用，保证高亮、序号、无障碍说明一致 */
 function paraHTML(p, pi, ctx) {
   const paraText = p.sentences.join(' ');
@@ -626,14 +672,15 @@ function bindSentenceLongPress(paper) {
 function renderRead() {
   const a = getArticle(currentId);
   if (!a) { mode = 'list'; return renderList(); }
-  const struct = splitArticle(a.text);
-  const sentences = flattenSentences(struct);
+  const parsed = parsedArticle(a);
+  const struct = parsed.struct;
+  const sentences = parsed.sentences;
   const hardList = Array.isArray(a.hardSentences) ? a.hardSentences : [];
   const hardMap = new Map(hardList.map((h) => [h.index, h]));
   const cov = currentCoverage(a);
   const stored = a.coverage && a.coverage.hash === articleHash(a.text) ? a.coverage : null;
   const shown = cov || stored;
-  const vocab = matchArticleVocab(a.text);
+  const vocab = parsed.vocab;
   const unknownSet = showUnknown && cov ? unknownSurfaceSet(cov) : null;
   const coreSet = showCore ? vocab.surfaces : null;
   const rv = readingData(a);
@@ -643,6 +690,7 @@ function renderRead() {
   const ctx = { struct, hardMap, unknownSet, coreSet, explained: a.sentences, sentenceCount: sentences.length };
   const bodyHTML = articleBody(struct, ctx);
   return `
+    <div class="read-progress no-print" aria-hidden="true"><i id="readProgressBar"></i></div>
     <div class="row reader-actions no-print" style="margin-bottom:14px">
       <button class="btn btn-sm" data-action="backList">${icon('arrowLeft', 14)} 文章列表</button>
       <div style="flex:1"></div>
@@ -662,12 +710,9 @@ function renderRead() {
           <h2>${esc(a.title || '未命名文章')}</h2>
           ${bodyHTML}
         </article>
-        <div class="selection-bar no-print" id="selBar">
-          <span class="sel-text">${selectionText ? `已选中：${esc(selectionText.slice(0, 60))}` : '点句子开始精读：先自己翻，AI 只给提示，翻得差不多了再给完整讲解'}</span>
-          ${selectionText ? `<button class="btn btn-sm" data-action="translateSel">${icon('chat', 13)} 翻译选中</button>` : ''}
-          ${selectionText ? `<button class="btn btn-sm btn-primary" data-action="explainSel">${icon('sparkles', 13)} 精读选中</button>` : ''}
-        </div>
-        <div class="tiny muted mt8 no-print">共 ${sentences.length} 句 · ${countWordsEn(a.text)} 词 · 紫色下划线是本地 NLP 挑出的长难句${vocabTotal ? ` · 词表命中 ${vocabTotal} 词` : ''}${shown ? ` · 生词 ${shown.unknown} 个 · 读懂约 ${Math.round(shown.knownRatio * 100)}%` : ''}</div>
+        <div class="selection-bar no-print" id="selBar">${selBarHTML()}</div>
+        <div class="tiny muted mt8 no-print">共 ${sentences.length} 句 · ${countWordsEn(a.text)} 词 · 紫色下划线是本地 NLP 挑出的长难句${vocabTotal ? ` · 词表命中 ${vocabTotal} 词` : ''}${shown ? ` · 生词 ${shown.unknown} 个 · 读懂约 ${Math.round(shown.knownRatio * 100)}%` : ''} · 快捷键 j/k 逐句、l 朗读</div>
+        <button class="to-top no-print" id="toTop" type="button" aria-label="回到顶部" title="回到顶部">${icon('arrowUp', 16)}</button>
       </div>
 
       <div class="study-col">
@@ -1450,6 +1495,10 @@ export function render(params = {}) {
 
 export function mount() {
   const view = document.getElementById('view');
+  // 每次挂载一个 AbortController：换页时统一摘掉 window 级监听
+  readerAbort?.abort();
+  readerAbort = new AbortController();
+  const sig = readerAbort.signal;
 
   // 进入阅读页自动统计生词；列表页在后台补算各文章难度徽章
   if (mode === 'read' && currentId) {
@@ -1473,19 +1522,19 @@ export function mount() {
   const impHint = view.querySelector('#impHint');
   if (impHint) impHint.addEventListener('input', () => { importDraft.hint = impHint.value; });
 
-  // 划词检测
+  // 划词检测：只更新选择栏，不重建正文（长文里重建一次要几十毫秒）
   const paper = view.querySelector('#articlePaper');
   if (paper) {
-    paper.addEventListener('mouseup', () => {
+    const syncSelection = () => {
       const sel = (window.getSelection()?.toString() || '').trim();
-      if (sel && sel.length > 1) { selectionText = sel.slice(0, 300); refreshKeep(); }
-    });
-    paper.addEventListener('touchend', () => {
-      setTimeout(() => {
-        const sel = (window.getSelection()?.toString() || '').trim();
-        if (sel && sel.length > 1) { selectionText = sel.slice(0, 300); refreshKeep(); }
-      }, 100);
-    });
+      if (sel.length < 2) return;
+      const next = sel.slice(0, 300);
+      if (next === selectionText) return;
+      selectionText = next;
+      updateSelectionBar();
+    };
+    paper.addEventListener('mouseup', syncSelection);
+    paper.addEventListener('touchend', () => setTimeout(syncSelection, 100));
     bindSentenceLongPress(paper);
   }
 
@@ -1503,6 +1552,7 @@ export function mount() {
           if (el.getBoundingClientRect().top > window.innerHeight + 600) break;
         }
       }, { rootMargin: '600px 0px' });
+      paraObserver = io;
       io.observe(paraLoader);
     } else {
       revealAllParagraphs();
@@ -1547,6 +1597,21 @@ export function mount() {
     if (Number.isFinite(idx) && idx >= 0) { openCoach(idx); return; }
   } else if (params.si === undefined) {
     siConsumed = false;
+  }
+
+  // 阅读进度条 + 回到顶部：长文滚到哪一眼能看到
+  const progressBar = view.querySelector('#readProgressBar');
+  const toTop = view.querySelector('#toTop');
+  if (progressBar || toTop) {
+    const onScroll = () => {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      const ratio = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+      if (progressBar) progressBar.style.width = `${(ratio * 100).toFixed(2)}%`;
+      toTop?.classList.toggle('show', window.scrollY > 600);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true, signal: sig });
+    toTop?.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
   }
 
   // 句子可 tabindex=0：键盘用 Enter / 空格进入精读，和点击等价
@@ -2077,4 +2142,51 @@ export function mount() {
       return;
     }
   });
+}
+
+/* ---------- 阅读页快捷键 ----------
+   j / k 逐句移动焦点，l 朗读焦点句，t 回到顶部，Esc 清空选区。
+   Enter / 空格仍走句子自身的 keydown（打开精读），这里不抢。 */
+
+export function onKey(e) {
+  if (mode !== 'read' || !currentId) return;
+  const key = e.key;
+  if (key === 'j' || key === 'J') { e.preventDefault(); moveSentenceFocus(1); return; }
+  if (key === 'k' || key === 'K') { e.preventDefault(); moveSentenceFocus(-1); return; }
+  if (key === 'l' || key === 'L') {
+    const el = document.activeElement?.closest?.('.sentence');
+    if (!el) return;
+    e.preventDefault();
+    speak(el.textContent || '');
+    return;
+  }
+  if (key === 't' || key === 'T') {
+    e.preventDefault();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  if (key === 'Escape' && selectionText) { selectionText = ''; updateSelectionBar(); }
+}
+
+function moveSentenceFocus(delta) {
+  let list = [...document.querySelectorAll('#articlePaper .sentence')];
+  if (!list.length) return;
+  const cur = document.activeElement?.closest?.('.sentence');
+  let i = cur ? list.indexOf(cur) : -1;
+  if (i < 0) {
+    // 没有焦点时从视口内第一句起步；j 应该落在它自己身上
+    i = list.findIndex((el) => el.getBoundingClientRect().top >= 0);
+    if (i < 0) i = 0;
+    if (delta > 0) i -= 1;
+  }
+  let target = list[i + delta];
+  if (!target && delta > 0) {
+    // 后面还有没铺开的段落：先铺完再继续
+    revealAllParagraphs();
+    list = [...document.querySelectorAll('#articlePaper .sentence')];
+    target = list[Math.min(list.length - 1, i + delta)];
+  }
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }

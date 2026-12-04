@@ -6,7 +6,11 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "build": "node tools/build.mjs",
+    "start:dist": "node server.js --dist",
+    "test": "playwright test",
+    "test:headed": "playwright test --headed"
   },
   "engines": {
     "node": ">=18"
@@ -16,6 +20,8 @@
     "jszip": "^3.7.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "esbuild": "^0.28.2",
     "mammoth": "^1.13.0",
     "pdfjs-dist": "^6.5.438"
   }

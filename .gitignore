@@ -37,6 +37,11 @@ ps-exe.txt
 # 前端评审截图（本地对照用，不入库）
 .review/
 
+# 构建产物与测试报告
+public/dist/
+test-results/
+playwright-report/
+
 # Python 编译产物
 __pycache__/
 *.pyc

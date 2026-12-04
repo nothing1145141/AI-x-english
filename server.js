@@ -25,6 +25,9 @@ const modelconfig = require('./modelconfig');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
+const DIST_DIR = path.join(PUBLIC_DIR, 'dist');
+// `node server.js --dist` 用 npm run build 的产物启动；默认仍走源码 ES Module
+const USE_DIST = process.argv.includes('--dist');
 const DATA_DIR = path.join(ROOT, 'data');
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
@@ -226,15 +229,26 @@ const COMPRESSIBLE_EXT = new Set(['.js', '.mjs', '.css', '.html', '.webmanifest'
 function isCompressible(ext) { return COMPRESSIBLE_EXT.has(ext); }
 function acceptsGzip(req) { return /\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')); }
 
+/** 入口 HTML：--dist 且产物存在时用构建版，否则回退源码版 */
+function indexFile() {
+  if (USE_DIST) {
+    const built = path.join(DIST_DIR, 'index.html');
+    if (fs.existsSync(built)) return built;
+    console.warn('[static] --dist 已开启但 public/dist/index.html 不存在，回退源码版（先运行 npm run build）');
+  }
+  return path.join(PUBLIC_DIR, 'index.html');
+}
+
 function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
-  if (rel === '/' || rel === '/index.html') rel = '/index.html';
-  const target = path.resolve(PUBLIC_DIR, `.${rel}`);
+  const isIndex = rel === '/' || rel === '/index.html';
+  if (isIndex) rel = '/index.html';
+  const target = isIndex ? indexFile() : path.resolve(PUBLIC_DIR, `.${rel}`);
   // 前缀比较必须带上路径分隔符，否则 public-evil 之类同名前缀目录也能通过
   if (target !== PUBLIC_DIR && !target.startsWith(PUBLIC_DIR + path.sep)) { send(res, 403, 'Forbidden'); return; }
   if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
     // SPA 回退
-    const fallback = path.join(PUBLIC_DIR, 'index.html');
+    const fallback = indexFile();
     if (fs.existsSync(fallback) && !path.extname(rel)) {
       res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
       fs.createReadStream(fallback).pipe(res);
